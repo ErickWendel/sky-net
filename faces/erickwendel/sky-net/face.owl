@@ -1701,7 +1701,7 @@ face "sky.net" {
       }
       Row {
         gap: 6
-        Stat { label: "heading"; value: "${round(p.track)}°" }
+        Stat { label: "heading"; value: "${(round(p.track) % 360 + 360) % 360}°" }
         Stat { label: "climb"; value: abs(p.vs) < 100 ? "level" : "${p.vs > 0 ? "↑" : "↓"} " + (imp ? "${fmtNum(abs(round(p.vs / 10) * 10))} ft/min" : "${fixed(abs(p.vs) * 0.00508, 1)} m/s") }
         Stat { label: "from you"; value: (imp ? fmtNum(sqrt(pow((p.la - lat) * 111.2, 2) + pow((p.lo - lon) * 111.32 * cos(rad(lat)), 2)) / 1.609344) + " mi" : fmtNum(sqrt(pow((p.la - lat) * 111.2, 2) + pow((p.lo - lon) * 111.32 * cos(rad(lat)), 2))) + " km") }
       }
