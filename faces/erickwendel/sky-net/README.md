@@ -1,0 +1,28 @@
+# sky.net
+
+Live aircraft on a 3D globe. Zoom from the whole planet down to your street and tilt toward the horizon: planes fly at their altitude with trails, over real shores, roads, cities and airports. Tap a plane for its route, aircraft and flight data.
+
+## Works offline
+
+Planes already downloaded keep flying to their destinations (their known route, or the likeliest airport ahead) and land there, so without a connection the globe still opens with every saved plane where it should be by now. The maps are cut into tiles once, on the first run (about 70 MB of Natural Earth data), and kept on the phone.
+
+## Light on battery
+
+It draws only while its page is on screen and runs nothing in the background. Downloads are small and spaced out: every plane in the world once every 15 minutes, a close-up area once a minute.
+
+## Using it
+
+- From far off, each region shows as a bubble with its number of planes; tap one to fly there.
+- Tap 🔒 to drag, flick, pinch to zoom, twist to turn and move two fingers up or down to tilt. Tap it again to give swipes back to the home screen.
+- The buttons on the side zoom, tilt, go home and show the whole globe; ⚙ picks the city and the data source.
+
+## Data and credits
+
+- Aircraft: [OpenSky Network](https://opensky-network.org) and [adsb.lol](https://adsb.lol)
+- Routes and aircraft: [adsbdb.com](https://www.adsbdb.com)
+- Maps: [Natural Earth](https://www.naturalearthdata.com)
+- World coastlines and globe style: [weather net](../../../widgets/boogercheeseonrye/weather-net) by boogercheeseonrye (MIT)
+
+## License
+
+MIT
