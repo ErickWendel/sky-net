@@ -1,5 +1,5 @@
 face "sky.net" {
-  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "1.1"; license: "MIT"; category: "world"; owl: 29 }
+  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "1.2"; license: "MIT"; category: "world"; owl: 29 }
 
   requires { pacman: ["curl", "jq"] }
 
@@ -85,6 +85,10 @@ face "sky.net" {
   state lastT = 0
   state tapAt = null
   state settingsOpen = false
+  state layersOpen = false
+  // Units: "metric" (km, m, km/h) or "imperial" (mi, ft, mph); speeds also show knots, as pilots use them.
+  state units = "metric" persist
+  let imp = units == "imperial"
   state forceAt = 0      // when ↻ was last tapped
   state forceAt3 = [0, 0, 8]   // and where: lat, lon, half the box in degrees (only that region is fetched again)
   state routes = {} persist   // routes and aircraft already looked up, so a tap asks the server once
@@ -236,11 +240,12 @@ face "sky.net" {
     st ok "$(wc -l < "$out") planes from $src in $(( $(date +%s) - t1 )) s · $(awk -F'|' '$13!="" && $18=="0"' "$out" | wc -l) with a known route, the rest flown to a likely airport"
     rm -rf "$tmp"
   """
-  // ── or, the fast way (⚙ › planes): every plane in the world in one download from OpenSky every 15 minutes,
+  // ── or, the fast way (always on): every plane in the world in one download from OpenSky every 15 minutes,
   // sorted into 5° regions. Zoomed out, each region shows as a bubble with how many planes it holds (10°
   // regions from very far); closer, the planes of the regions around the view, at most 300 per region and the
   // nearest 800 in all; under 400 km, live from adsb.lol every minute as above. Panning reads files, not servers.
-  state fast = true persist
+  // Always on: the by-area way is only the fallback when OpenSky refuses the worldwide download (useStd).
+  let fast = true
   let WORLD = """
     force=$1; [ -n "$force" ] || force=0; fla=$2; flo=$3; fh=$4
     d=$HOME/.cache/sky3d; w=$d/world; mkdir -p "$w"
@@ -938,7 +943,9 @@ face "sky.net" {
       }'
   """
   let kpd = zB * 0.9326 / H
-  let rings = dist < 150 ? [10, 25, 50] : dist < 900 ? [50, 100, 185] : [185]
+  // The range rings, in round numbers of the units shown, passed to the scripts in km.
+  let ringsU = imp ? (dist < 150 ? [5, 15, 30] : dist < 900 ? [30, 60, 120] : [120]) : (dist < 150 ? [10, 25, 50] : dist < 900 ? [50, 100, 185] : [185])
+  let rings = ringsU.map(r => round(r * (imp ? 1.609344 : 1) * 10) / 10)
   let gKinds = (layers.coast ? "c" : "") + ((layers.borders ?? true) ? "bs" : "") + (layers.roads ? (minorOn ? "Rr" : "R") : "")
   source groundObj = cmd(lat == null ? "true" : "bash -c ${sh(GROUND)} sky3d ${sh(lv)} ${sh(aLat)} ${sh(aLon)} ${sh(aHs)} ${sh(fixed(kpd, 3))} ${sh(gKinds == '' ? '-' : gKinds)} ${sh(detailOn && trim(regionDone ?? '') != '' ? 1 : 0)} ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(bLon, 2))} ${sh(layers.coast ? 1 : 0)} ${sh(fixed(lat, 2))} ${sh(fixed(lon, 2))} ${sh(join(rings, ','))} ${sh(lv == 1 && trim(atTiles ?? '') != '' ? 1 : 0)} ${sh(coastCoarse)}") every 24h timeout 30s
   let GMAT = {c: alpha(accent, 0.85), b: alpha(foreground, 0.6), s: alpha(foreground, 0.28), R: alpha(foreground, 0.42), r: alpha(foreground, 0.2), g: alpha(cyan, 0.6), ring: alpha(accent, 0.3)}
@@ -975,7 +982,9 @@ face "sky.net" {
   // Icon size on screen, in dp; from far off the planes are specks.
   let isz = dist > 7000 ? 5 : dist > 2500 ? 9 : dist > 1200 ? 12 : dist > 500 ? 20 : 28
   let airCap = dist < 600 ? 150 : 400
-  let airM = (pMode == "bub" ? [] : planes.take(airCap)).map(p => {
+  // The nearest planes, and always the one selected: a followed plane far down the list (an older saved one) used to vanish.
+  let airL = pMode == "bub" ? [] : planes.take(airCap)
+  let airM = (airL + (selP != null && pMode != "bub" && !any(airL, p => p.id == sel) ? [selP] : [])).map(p => {
     p: p,
     u: [cos(rad(p.la)) * sin(rad(p.lo)), sin(rad(p.la)), cos(rad(p.la)) * cos(rad(p.lo))],
     hk: p.altFt * 0.0003048 * EXAG,
@@ -1161,7 +1170,7 @@ face "sky.net" {
 
       // The planet: a sphere lit by the sun where it is now, so its night side is dark.
       scene(cam, light: SUN, ambient: 0.22) {
-        model(EARTH, scale: 2 * RE, color: mix(background, accent, 0.22))
+        model(EARTH, scale: 2 * RE, color: mix(background, foreground, 0.08))
       }
       // Its edge, glowing.
       for run in limb {
@@ -1189,11 +1198,12 @@ face "sky.net" {
 
       // The rings' sizes, at the top of each.
       if lat != null && dist < 2500 {
-        for r in rings {
+        for i in range(len(rings)) {
+          let r = rings[i]
           let v = [RE * cos(rad(lat + r / 111.2)) * sin(rad(lon)), RE * sin(rad(lat + r / 111.2)), RE * cos(rad(lat + r / 111.2)) * cos(rad(lon))]
           let q = dot(v, eye) > RE2 ? project(v, cam, W, H) : null
           if q != null {
-            text("${r} km", q.x + 4, q.y - 8, size: 10, color: alpha(accent, 0.7), font: mono)
+            text("${ringsU[i]} ${imp ? "mi" : "km"}", q.x + 4, q.y - 8, size: 10, color: alpha(accent, 0.7), font: mono)
           }
         }
       }
@@ -1339,25 +1349,33 @@ face "sky.net" {
         gap: 8
         align: center
         Text { text: "sky.net"; style: title; font: mono; color: accent; maxLines: 1; weight: 1 }
-        // A compass: north as the view has it; a tap turns north up again.
-        Box {
-          onTap: yaw = 0
-          width: 40
-          height: 40
-          background: alpha(foreground, 0.07)
-          radius: 2 * corners
-          Canvas {
-            width: 40
-            height: 40
-            rotate(-yaw, 20, 20) {
-              path([[20, 8], [27, 28], [20, 24], [13, 28]], closed: true, fill: red)
+        // Shown only while the view is turned: the needle points north, a tap turns north up again.
+        if abs(((yaw % 360) + 540) % 360 - 180) > 3 {
+          Box {
+            onTap: yaw = 0
+            Column {
+              gap: 0
+              align: center
+              width: 56
+              padding: [2, 4]
+              background: alpha(background, 0.88)
+              border: 1
+              borderColor: alpha(accent, 0.35)
+              radius: 2 * corners
+              Canvas {
+                width: 20
+                height: 20
+                rotate(-yaw, 10, 10) {
+                  path([[10, 2], [15, 17], [10, 14], [5, 17]], closed: true, fill: red)
+                }
+              }
+              Text { text: "north up"; font: mono; fontSize: 9; align: center; maxLines: 1; color: alpha(foreground, 0.75) }
             }
           }
         }
-        // 🔒: the globe takes drags and pinches and the home screen holds still; the launcher shows its own chip at the top.
-        Box { onTap: { forceAt3 = [fixed(lookLat ?? lat ?? 0, 1), fixed(lookLon ?? lon ?? 0, 1), dist >= 1500 ? hs : 8]; forceAt = clk }; Chip { label: refreshing ? "…" : "↻"; on: refreshing; w: 40 } }
-        Box { onTap: { searchOpen = !searchOpen; settingsOpen = false }; Chip { label: "🔍"; on: searchOpen; w: 40 } }
-        Box { onTap: { settingsOpen = !settingsOpen; searchOpen = false }; Chip { label: "⚙"; on: settingsOpen; w: 40 } }
+        Box { onTap: { layersOpen = !layersOpen; searchOpen = false; settingsOpen = false }; SideBtn { icon: "◫"; cap: "layers"; on: layersOpen } }
+        Box { onTap: { searchOpen = !searchOpen; settingsOpen = false; layersOpen = false }; SideBtn { icon: "🔍"; cap: "search"; on: searchOpen } }
+        Box { onTap: { settingsOpen = !settingsOpen; searchOpen = false; layersOpen = false }; SideBtn { icon: "⚙"; cap: "settings"; on: settingsOpen } }
       }
       // What is going on, the whole width under the title.
       Column {
@@ -1388,28 +1406,34 @@ face "sky.net" {
         }
       }
 
-      // The layers, as equal chips across the width, so they fit on one line on any phone.
-      Row {
-        gap: 4
-        for l in ["coast", "borders", "roads", "grid", "labels", "trails"] {
-          Box {
-            weight: 1
-            onTap: layers = set(layers, l, !(layers[l] ?? true))
-            Text {
-              text: l
-              font: mono
-              style: label
+      }
+
+      // What the map shows: a tap on a row turns that layer on or off.
+      if layersOpen {
+        Column {
+          gap: 2
+          padding: 12
+          background: alpha(background, 0.92)
+          border: 1
+          borderColor: alpha(accent, 0.4)
+          radius: 2 * corners
+          Text { text: "show on the map"; style: label; font: mono; color: muted }
+          for l in [["coast", "shores", "coastlines and big lakes"], ["borders", "borders", "countries, states and provinces"], ["roads", "roads", "highways, smaller roads up close"], ["grid", "grid", "latitude and longitude lines"], ["labels", "names", "places and airports"], ["trails", "trails", "the path each plane just flew"]] {
+            Row {
+              gap: 10
               align: center
-              maxLines: 1
-              fill: width
-              padding: [2, 7]
-              color: (layers[l] ?? true) ? accent : alpha(foreground, 0.6)
-              background: (layers[l] ?? true) ? alpha(accent, 0.2) : alpha(foreground, 0.07)
-              radius: 2 * corners
+              padding: [4, 6]
+              onTap: layers = set(layers, l[0], !(layers[l[0]] ?? true))
+              Text { text: (layers[l[0]] ?? true) ? "☑" : "☐"; font: mono; color: (layers[l[0]] ?? true) ? accent : muted }
+              Column {
+                gap: 0
+                weight: 1
+                Text { text: l[1]; font: mono; style: small; color: (layers[l[0]] ?? true) ? foreground : muted; maxLines: 1 }
+                Text { text: l[2]; font: mono; style: label; color: muted; maxLines: 1 }
+              }
             }
           }
         }
-      }
       }
 
       if searchOpen {
@@ -1486,24 +1510,25 @@ face "sky.net" {
           if here != null && !here.granted {
             Text { text: "use my location"; font: mono; color: accent; onTap: location("request") }
           }
-          Text { text: "planes"; style: label; font: mono; color: muted }
+          Text { text: "units"; style: label; font: mono; color: muted }
           Row {
             gap: 6
-            Box { onTap: fast = true; Chip { label: "worldwide · fast"; on: fast } }
-            Box { onTap: fast = false; Chip { label: "by area"; on: !fast } }
+            Box { onTap: units = "metric"; Chip { label: "km · m · km/h"; on: !imp } }
+            Box { onTap: units = "imperial"; Chip { label: "mi · ft · mph"; on: imp } }
           }
+          Text { text: "planes"; style: label; font: mono; color: muted }
           Text {
-            text: fast ? (useStd ? "OpenSky refused the worldwide download, so planes come by area for now · " : "") + "every plane in the world, one download every 15 min · zoomed out: how many planes each region has, tap one to go there · closer: its planes, at most 300 a region · under 400 km: live every minute" : "each area downloaded as you go: every 15 min zoomed out, every minute up close"
+            text: (useStd ? "OpenSky refused the worldwide download, so planes come by area for now · " : "") + "every plane in the world, one download every 15 min · zoomed out: how many planes each region has, tap one to go there · closer: its planes, at most 300 a region · under " + (imp ? "250 mi" : "400 km") + ": live every minute"
             style: small
             font: mono
             color: muted
           }
-          Text { text: "orange < 10,000 ft · yellow < 26,000 ft · cyan above · heights ×${round(EXAG)}"; style: small; font: mono; color: muted }
+          Text { text: "orange < ${imp ? "10,000 ft" : "3,000 m"} · yellow < ${imp ? "26,000 ft" : "7,900 m"} · cyan above · heights ×${round(EXAG)}"; style: small; font: mono; color: muted }
           Text { text: "aircraft: opensky network, adsb.lol · routes: adsbdb.com · map: natural earth · globe and world shores: weather net by boogercheeseonrye"; style: label; font: mono; color: muted }
         }
       }
 
-      if !mapsOk && trim(regionDone ?? "") == "" && !settingsOpen && !searchOpen {
+      if !mapsOk && trim(regionDone ?? "") == "" && !settingsOpen && !searchOpen && !layersOpen {
         Row {
           gap: 8
           align: center
@@ -1526,7 +1551,7 @@ face "sky.net" {
       Row {
         weight: 1
         Spacer { weight: 1 }
-        if !settingsOpen && !searchOpen && screenInset < 120 {
+        if !settingsOpen && !searchOpen && !layersOpen && screenInset < 120 {
           Column {
             gap: 6
             justify: center
@@ -1642,6 +1667,9 @@ face "sky.net" {
             Text { text: lower(fr.destination.municipality ?? fr.destination.name); style: label; font: mono; color: muted; align: end; maxLines: 1 }
           }
         }
+        if p.guess && p.dest != "" {
+          Text { text: "the route listed for this flight, but the plane is not heading there: flown to ${p.dest}, the likeliest airport ahead"; style: small; font: mono; color: yellow; maxLines: 2 }
+        }
       } else if !p.guess && p.orig != "" && p.dest != "" {
         // The route this widget already knows (from an earlier lookup), while adsbdb is asked for the airports' names.
         Row {
@@ -1652,7 +1680,7 @@ face "sky.net" {
           Text { text: p.dest; style: title; font: mono; align: end; maxLines: 1; weight: 1 }
         }
       } else {
-        Text { text: (route == null && p.call != upper(p.id) ? "looking up the route…" : "route unknown") + (p.guess && p.dest != "" ? " · flown to ${p.dest}, the likeliest airport ahead (a guess) · ${fmtNum(round(p.toGo))} km" : ""); style: small; font: mono; color: muted; maxLines: 2 }
+        Text { text: (route == null && p.call != upper(p.id) ? "looking up the route…" : "route unknown") + (p.guess && p.dest != "" ? " · flown to ${p.dest}, the likeliest airport ahead (a guess) · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"}" : ""); style: small; font: mono; color: muted; maxLines: 2 }
       }
 
       Text {
@@ -1664,17 +1692,17 @@ face "sky.net" {
 
       Row {
         gap: 6
-        Stat { label: "altitude"; value: "${fmtNum(round(p.altFt / 100) * 100)} ft" }
-        Stat { label: "speed"; value: "${round(p.kt)} kt · ${round(p.kt * 1.852)} km/h" }
+        Stat { label: "altitude"; value: (imp ? fmtNum(round(p.altFt / 100) * 100) + " ft" : fmtNum(round(p.altFt * 0.3048 / 10) * 10) + " m") }
+        Stat { label: "speed"; value: "${round(p.kt)} kt · " + (imp ? "${round(p.kt * 1.15078)} mph" : "${round(p.kt * 1.852)} km/h") }
       }
       Row {
         gap: 6
         Stat { label: "heading"; value: "${round(p.track)}°" }
-        Stat { label: "climb"; value: abs(p.vs) < 100 ? "level" : "${p.vs > 0 ? "↑" : "↓"} ${fmtNum(abs(round(p.vs / 10) * 10))} ft/min" }
-        Stat { label: "from you"; value: "${round(sqrt(pow((p.la - lat) * 111.2, 2) + pow((p.lo - lon) * 111.32 * cos(rad(lat)), 2)))} km" }
+        Stat { label: "climb"; value: abs(p.vs) < 100 ? "level" : "${p.vs > 0 ? "↑" : "↓"} " + (imp ? "${fmtNum(abs(round(p.vs / 10) * 10))} ft/min" : "${fixed(abs(p.vs) * 0.00508, 1)} m/s") }
+        Stat { label: "from you"; value: (imp ? fmtNum(sqrt(pow((p.la - lat) * 111.2, 2) + pow((p.lo - lon) * 111.32 * cos(rad(lat)), 2)) / 1.609344) + " mi" : fmtNum(sqrt(pow((p.la - lat) * 111.2, 2) + pow((p.lo - lon) * 111.32 * cos(rad(lat)), 2))) + " km") }
       }
       if p.ago > 120 {
-        Text { text: "estimated · last seen ${round(p.ago / 60)} min ago" + (p.dest != "" ? " · ${fmtNum(round(p.toGo))} km to ${p.guess ? "≈ " : ""}${p.dest}" : ""); style: small; font: mono; color: yellow; maxLines: 1 }
+        Text { text: "estimated · last seen ${round(p.ago / 60)} min ago" + (p.dest != "" ? " · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to ${p.guess ? "≈ " : ""}${p.dest}" : ""); style: small; font: mono; color: yellow; maxLines: 1 }
       }
       Text { text: "open on adsb.lol ↗"; style: small; font: mono; color: accent; onTap: url("https://globe.adsb.lol/?icao=${enc(p.id)}") }
     }
