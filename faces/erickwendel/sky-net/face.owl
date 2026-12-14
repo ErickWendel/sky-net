@@ -1,5 +1,5 @@
 face "sky.net" {
-  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "1.0"; license: "MIT"; category: "world"; owl: 29 }
+  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "1.1"; license: "MIT"; category: "world"; owl: 29 }
 
   requires { pacman: ["curl", "jq"] }
 
@@ -656,6 +656,8 @@ face "sky.net" {
         [ -s "$ne/$f.geojson" ] || { curl -sf -m 280 -o "$ne/$f.part" "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/$f.geojson" && mv "$ne/$f.part" "$ne/$f.geojson"; } &
       done
       wait
+      # Only with every file here: a download that failed is tried again later.
+      for f in ne_10m_coastline ne_10m_lakes ne_10m_roads ne_10m_populated_places_simple ne_10m_airports; do [ -s "$ne/$f.geojson" ] || { echo "$(date +%s)|err|the maps could not be downloaded · trying again later" > "$d/status.txt"; exit 0; }; done
       A="--argjson w $w --argjson e $e --argjson s $s --argjson n $n --argjson d 0.008"
       CLIP='def rings: if .type=="LineString" then [.coordinates] elif .type=="MultiLineString" then .coordinates elif .type=="Polygon" then .coordinates elif .type=="MultiPolygon" then [.coordinates[][]] else [] end;
         def inb: .[0] >= $w and .[0] <= $e and .[1] >= $s and .[1] <= $n;
@@ -680,8 +682,10 @@ face "sky.net" {
   let rLat = dist < 2500 && lookLat != null ? round(tLat) : round((lat ?? 0) * 2) / 2
   let rLon = dist < 2500 && lookLon != null ? round(tLon) : round((lon ?? 0) * 2) / 2
   let bLon = 2.4 / max(cos(rad(rLat)), 0.2)
+  // The detailed maps are about 70 MB, so they are only downloaded once asked for.
+  state mapsOk = false persist
   source regionDone = file("~/.cache/sky3d/tiles/done-3")
-  source geo = cmd(lat == null ? "true" : "bash -c ${sh(MAP)} sky3d ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(rLon - bLon, 2))} ${sh(fixed(rLon + bLon, 2))} ${sh(fixed(rLat - 2.4, 2))} ${sh(fixed(rLat + 2.4, 2))} ${sh(trim(regionDone ?? '') == '' ? 0 : 1)}") every 24h timeout 300s
+  source geo = cmd(lat == null || !(mapsOk || trim(regionDone ?? "") != "") ? "true" : "bash -c ${sh(MAP)} sky3d ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(rLon - bLon, 2))} ${sh(fixed(rLon + bLon, 2))} ${sh(fixed(rLat - 2.4, 2))} ${sh(fixed(rLat + 2.4, 2))} ${sh(trim(regionDone ?? '') == '' ? 0 : 1)}") every 24h timeout 300s
   let mapL = lines(geo ?? "")
   let hasRegion = len(mapL) > 0
   // The region in detail only below 600 km: at 1100 km its ±2.4° box is a small patch of the view.
@@ -715,6 +719,8 @@ face "sky.net" {
         [ -s "$ne/$f.geojson" ] || { curl -sf -m 280 -o "$ne/$f.part" "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/$f.geojson" && mv "$ne/$f.part" "$ne/$f.geojson"; } &
       done
       wait
+      # Only with every file here: a download that failed is tried again later.
+      for f in ne_110m_admin_0_boundary_lines_land ne_110m_admin_0_countries ne_50m_admin_0_boundary_lines_land ne_50m_admin_1_states_provinces_lines ne_50m_coastline ne_50m_populated_places_simple ne_10m_admin_0_boundary_lines_land ne_10m_admin_1_states_provinces_lines ne_10m_admin_1_label_points; do [ -s "$ne/$f.geojson" ] || { st err "the maps could not be downloaded · trying again later"; exit 0; }; done
       rm -rf "$T.new"; mkdir -p "$T.new/1" "$T.new/2"
       # Each line is cut where it crosses into another tile (keeping the point it crosses to, so pieces join up),
       # then into pieces of at most 40 points; a piece goes to the tile it lies in. Output: tile<TAB>piece.
@@ -761,6 +767,8 @@ face "sky.net" {
         [ -s "$ne/$f.geojson" ] || { curl -sf -m 280 -o "$ne/$f.part" "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/$f.geojson" && mv "$ne/$f.part" "$ne/$f.geojson"; } &
       done
       wait
+      # Only with every file here: a download that failed is tried again later.
+      for f in ne_10m_coastline ne_10m_lakes ne_10m_roads ne_10m_populated_places_simple ne_10m_airports; do [ -s "$ne/$f.geojson" ] || { st err "the maps could not be downloaded · trying again later"; exit 0; }; done
       rm -rf "$T/3.new"; mkdir -p "$T/3.new"
       CUT='def rings: if .type=="LineString" then [.coordinates] elif .type=="MultiLineString" then .coordinates elif .type=="Polygon" then .coordinates elif .type=="MultiPolygon" then [.coordinates[][]] else [] end;
         def tk: "\((.[1] / $T | floor) * $T)_\((.[0] / $T | floor) * $T)";
@@ -802,7 +810,7 @@ face "sky.net" {
     cat -- $fs 2>/dev/null | awk '$1 == "t" || $1 == "p"' | sort -s -n -k2,2 | awk '{ k = $1; for (i = 5; i <= NF; i++) k = k " " $i } !(k in S) { S[k] = 1; print }' | head -150
   """
   // Run apart from the widget, so no time limit cuts it short; it does nothing once both steps are done.
-  source prep = cmd("[ -s ~/.cache/sky3d/tiles/done-3 ] || setsid bash -c ${sh(PREP)} sky3d-prep < /dev/null > /dev/null 2>&1 &") every 1h timeout 10s
+  source prep = cmd(mapsOk ? "[ -s ~/.cache/sky3d/tiles/done-3 ] || setsid bash -c ${sh(PREP)} sky3d-prep < /dev/null > /dev/null 2>&1 &" : "true") every 1h timeout 10s
   source tilesDone = file("~/.cache/sky3d/tiles/done-2")
   source atWorld = file("~/.cache/sky3d/tiles/world.txt")
   let lv = dist >= 6000 ? 0 : dist >= 600 ? 1 : 2
@@ -1495,7 +1503,21 @@ face "sky.net" {
         }
       }
 
-      if geo == null && lat != null {
+      if !mapsOk && trim(regionDone ?? "") == "" && !settingsOpen && !searchOpen {
+        Row {
+          gap: 8
+          align: center
+          padding: [12, 10]
+          background: alpha(background, 0.92)
+          border: 1
+          borderColor: alpha(accent, 0.4)
+          radius: 2 * corners
+          onTap: mapsOk = true
+          Text { text: "get the detailed maps: roads, borders and cities, about 70 MB, once"; style: small; font: mono; color: foreground; weight: 1 }
+          Text { text: "get"; style: small; font: mono; bold: true; color: accent }
+        }
+      }
+      if geo == null && lat != null && mapsOk {
         Text { text: "drawing your region… (the first time downloads ~70 MB)"; style: small; font: mono; color: muted }
       }
 

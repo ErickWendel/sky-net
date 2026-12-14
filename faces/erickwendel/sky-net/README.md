@@ -8,7 +8,7 @@ Source and updates: [github.com/ErickWendel/sky-net](https://github.com/ErickWen
 
 ## Works offline
 
-Planes already downloaded keep flying to their destinations (their known route, or the likeliest airport ahead) and land there, so without a connection the globe still opens with every saved plane where it should be by now. The maps are cut into tiles once, on the first run (about 70 MB of Natural Earth data), and kept on the phone.
+Planes already downloaded keep flying to their destinations (their known route, or the likeliest airport ahead) and land there, so without a connection the globe still opens with every saved plane where it should be by now. The maps are cut into tiles once, after you tap "get" (about 70 MB of Natural Earth data), and kept on the phone.
 
 ## Light on battery
 
