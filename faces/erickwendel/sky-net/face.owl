@@ -1,11 +1,11 @@
 face "sky.net" {
-  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "4.1"; license: "MIT"; category: "world"; owl: 29 }
+  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "4.2"; license: "MIT"; category: "world"; owl: 29 }
 
   requires { pacman: ["curl", "jq"] }
 
   edge: true
   // Frames only matter while a flick glides; otherwise one a second. Dragging redraws on each move by itself.
-  fps: glide != null ? 30 : flying ? 15 : 1
+  fps: glide != null ? 30 : flying || loading ? 15 : 1
   // 🔒 holds the home screen still (no page turns, swipe up or long press), so every swipe and pinch is the globe's.
   state locked = false
   lock: locked
@@ -464,6 +464,8 @@ face "sky.net" {
   let busy = stK == "run" && clk - stT < 120
   let newestU = wide ? max(wT, wR) : newest
   let refreshing = busy || (forceAt > newestU && clk - forceAt < 90)
+  // What the status line says is loading; with a search running, it turns the spinners (and keeps frames coming for them).
+  let stLoad = lat == null || (fast && wsum == null) || pMode == "wait" || (pMode == "cells" && len(raw) == 0) || (pMode == "std" && acs == null)
   // Between fetches, and offline, each plane flies on by itself. One with a destination (its route, or the likeliest
   // airport ahead when the route is unknown) follows the great
   // circle to it at its speed, comes down on a 3° slope near the end and is gone once it lands; one without
@@ -503,13 +505,92 @@ face "sky.net" {
   }
   let trails = groupBy(fixes, q => q[6])
 
+
+  // ── 🔍 find a flight by its number (AC123 or ACA123), call sign or registration ───────────────
+  // The saved planes first, then the worldwide download; an airline flight number is turned into its call sign by
+  // adsbdb; last, adsb.lol is asked where that call sign is now. Prints hex|lat|lon|call, or none|what was asked.
+  let FIND = """
+    q=$(printf %s "$1" | tr a-z A-Z | tr -cd 'A-Z0-9-'); d=~/.cache/sky3d
+    # Only a plane seen in the last 10 minutes, the newest copy: an older one has often landed since, and would
+    # never show up on the map to be followed (it used to find ACA174 an hour after it landed).
+    look() { awk -F'|' -v q="$1" -v now="$(date +%s)" '(toupper($2) == q || toupper($4) == q || toupper($1) == q) && $12 > now - 600 && $12 > bt { bt = $12; b = $1 "|" $5 "|" $6 "|" $2 } END { if (b != "") print b }' "$d/pool.txt" "$d/world/all.txt" 2>/dev/null; }
+    r=$(look "$q"); icao=""
+    if [ -z "$r" ]; then
+      icao=$(curl -s -m 8 "https://api.adsbdb.com/v0/callsign/$q" | jq -r '.response.flightroute.callsign_icao // empty' 2>/dev/null | tr -cd 'A-Z0-9')
+      [ -n "$icao" ] && [ "$icao" != "$q" ] && r=$(look "$icao")
+    fi
+    if [ -z "$r" ]; then
+      for c in "$q" $icao; do
+        r=$(curl -s -m 8 "https://api.adsb.lol/v2/callsign/$c" | jq -r '[.ac[]? | select(.lat != null)][0] | select(. != null) | "\(.hex)|\(.lat)|\(.lon)|\(.flight // "" | gsub(" "; ""))"' 2>/dev/null)
+        [ -n "$r" ] && break
+      done
+    fi
+    r=${r:-none|$q||}; echo "$r|$2"
+  """
+  state searchOpen = false
+  state findQ = ""
+  state findN = 0
+  state findGo = false
+  source findR = cmd(findQ == "" ? "true" : "bash -c ${sh(FIND)} sky3d ${sh(findQ)} ${sh(findN)}") timeout 30s
+  let findF = split(trim(findR ?? ""), "|")
+  // The search asked last is still running: its answer ends with the findN it was asked with.
+  let findBusy = findQ != "" && (len(findF) < 5 || num(findF[4], -1) != findN)
+  // Suggestions while typing, from the planes already on the phone (no network): call signs and registrations
+  // that start with what is typed, up to 6. Prints call|reg|type|origin|dest|hex.
+  let SUG = """
+    q=$(printf %s "$1" | tr a-z A-Z | tr -cd "A-Z0-9-"); d=~/.cache/sky3d
+    [ ${#q} -ge 2 ] || exit 0
+    # An airline flight number (AC123) also matches its call sign (ACA123).
+    awk -F"|" -v q="$q" -v now="$(date +%s)" '
+      BEGIN { n = split("AC ACA WS WJA PD POE F8 FLE TS TSC WG SWG AA AAL DL DAL UA UAL WN SWA B6 JBU AS ASA NK NKS F9 FFT G4 AAY BA BAW VS VIR LH DLH AF AFR KL KLM IB IBE EI EIN LX SWR OS AUA SN BEL AZ ITY TP TAP SK SAS AY FIN LO LOT U2 EZY FR RYR W6 WZZ TK THY EK UAE QR QTR EY ETD ET ETH MS MSR SA SAA AI AIC QF QFA NZ ANZ VA VOZ NH ANA JL JAL KE KAL CX CPA SQ SIA CA CCA MU CES CZ CSN LA LAN JJ TAM G3 GLO AD AZU AM AMX AV AVA CM CMP Y4 VOI", m, " "); for (i = 1; i < n; i += 2) icao[m[i]] = m[i + 1]
+        q2 = ""; if (match(q, /^[A-Z0-9][A-Z0-9][0-9]/) && (substr(q, 1, 2) in icao)) q2 = icao[substr(q, 1, 2)] substr(q, 3) }
+      { c = toupper($2); r = toupper($4); rr = r; gsub("-", "", rr); qq = q; gsub("-", "", qq) }
+      $1 in seen || $12 < now - 1200 { next }
+      (c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)) {
+        seen[$1] = 1; print ($15 == "" ? 1 : 0) "\t" length(c) "\t" $2 "|" $4 "|" $3 "|" $16 "|" $15 "|" $1
+      }' "$d/pool.txt" "$d/world/all.txt" 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
+  """
+  state findT = ""
+  state sugOn = false
+  source sugR = cmd(!searchOpen || !sugOn || len(trim(findT)) < 2 ? "true" : "bash -c ${sh(SUG)} sky3d ${sh(findT)}") timeout 5s
+  let sugL = sugOn && len(trim(findT)) >= 2 ? lines(sugR ?? "").filter(l => len(l) > 3).map(l => split(l, "|")) : []
+  // Found: fly over it, select it and follow it at once. Follow only moves the camera once the plane is in the
+  // loaded planes (fG), so it is set now rather than when selP first shows: that never fired when the same plane
+  // was already selected. Under 400 km the planes come live from adsb.lol around it, and forceAt makes that a
+  // fresh fetch, so a plane found only by the network (not in the saved planes) is in it too.
+  on findR {
+    if findQ != "" && !findBusy && len(findF) >= 3 && findF[0] != "none" && findF[0] != "" {
+      sel = lower(findF[0])
+      follow = true
+      lookLat = clamp(num(findF[1], 0), -85, 85)
+      lookLon = num(findF[2], 0)
+      dist = 300
+      forceAt3 = [fixed(num(findF[1], 0), 1), fixed(num(findF[2], 0), 1), 8]
+      forceAt = clk
+      findGo = true
+      searchOpen = false
+    }
+  }
+  on selP { if findGo && value != null { follow = true; if dist > 300 { dist = 300 }; findGo = false } }
+  on sel { if findGo && value != lower(findF[0] ?? "") { findGo = false } }
+
   let selP = sel == null ? null : planes.find(p => p.id == sel)
+  let loading = stLoad || (findGo && sel != null && selP == null) || (searchOpen && findBusy) || (sugOn && len(trim(findT)) >= 2 && sugR == null)
   let tLat = follow && selP != null ? selP.la : lookLat ?? lat ?? 20
   let tLon = follow && selP != null ? selP.lo : lookLon ?? lon ?? 0
+  // Following, the camera flies on with the plane between ticks, by the same glide the plane is drawn with, so it
+  // stays in the middle instead of drifting off and jumping back at each tick. Labels and call signs are still
+  // chosen with the camera of the tick (fcam), so a frame only moves the camera.
+  let fe = flyAt == tick ? clamp(flyT, 0, tstep + 2) : clamp(clk - tick, 0, tstep + 2)
+  let fG = follow && selP != null
+  let fSpd = !fG ? 0 : selP.toGo > 0 || selP.ago < 1200 ? selP.kt * 0.000514444 : 0
+  let vLat = fG ? tLat + cos(rad(selP.mvh)) * fSpd * fe / 111.2 : tLat
+  let vLon = fG ? tLon + sin(rad(selP.mvh)) * fSpd * fe / (111.32 * max(cos(rad(tLat)), 0.1)) : tLon
+  state fcam = null
   let elev = dist > 7000 ? 89.9 : dist < 600 ? tilt : tilt + (89.9 - tilt) * (dist - 600) / 6400
-  let cU = [cos(rad(tLat)) * sin(rad(tLon)), sin(rad(tLat)), cos(rad(tLat)) * cos(rad(tLon))]
-  let cE = [cos(rad(tLon)), 0, -sin(rad(tLon))]
-  let cN = [-sin(rad(tLat)) * sin(rad(tLon)), cos(rad(tLat)), -sin(rad(tLat)) * cos(rad(tLon))]
+  let cU = [cos(rad(vLat)) * sin(rad(vLon)), sin(rad(vLat)), cos(rad(vLat)) * cos(rad(vLon))]
+  let cE = [cos(rad(vLon)), 0, -sin(rad(vLon))]
+  let cN = [-sin(rad(vLat)) * sin(rad(vLon)), cos(rad(vLat)), -sin(rad(vLat)) * cos(rad(vLon))]
   let cH = range(3).map(i => cN[i] * cos(rad(yaw)) + cE[i] * sin(rad(yaw)))
   let eye = range(3).map(i => cU[i] * (RE + dist * sin(rad(elev))) - cH[i] * dist * cos(rad(elev)))
   let cam = {
@@ -752,13 +833,23 @@ face "sky.net" {
   let EXAG = clamp(zB / 160, 3, 25)
   let near = dist < 1500
   // While a finger is down, labels are chosen as seen from where it came down; they still move with the map.
-  let eyeH = hold != null ? hold.eye : eye
+  let eyeH = hold != null ? hold.eye : fG && fcam != null ? fcam.eye : eye
   let eUH = eyeH.map(c => c / sqrt(dot(eyeH, eyeH)))
   let lLat = hold != null ? hold.ta : tLat
   let lLon = hold != null ? hold.to : tLon
   let lD = hold != null ? hold.d : dist
   let span = clamp(lD / 60, 1.5, 180)
   let nearL = lD < 1500
+  // What the status line calls the place looked at: home, the nearest city within about 1°, the state or province,
+  // the country, or else (open sea) where it is. Read from the view as the finger came down, so a drag costs nothing.
+  let vU = [cos(rad(lLat)) * sin(rad(lLon)), sin(rad(lLat)), cos(rad(lLat)) * cos(rad(lLon))]
+  let cityN = first(cities.map(c => {n: c.name, d: abs(c.la - lLat) + abs(((c.lo - lLon + 540) % 360) - 180) * cos(rad(lLat))}).filter(c => c.d < 0.8).sortBy(c => c.d))
+  let nameN = first(names.map(c => {n: c.name, k: c.k, d: dot(c.v, vU) / max(sqrt(dot(c.v, c.v)), 0.001)}).filter(c => c.k == "p" ? c.d > 0.99985 : c.k == "t" ? c.d > 0.996 : c.d > 0.985).sortBy(c => (c.k == "p" ? 0 : c.k == "t" ? 1 : 2) - c.d))
+  let viewing = !follow && lookLat == null ? place
+    : follow && selP != null ? "following ${selP.call}"
+    : cityN != null ? "near ${cityN.n}"
+    : nameN != null ? (nameN.k == "p" ? "near " : "over ") + lower(nameN.n)
+    : "${fixed(abs(lLat), 1)}°${lLat >= 0 ? "n" : "s"} ${fixed(abs(lLon), 1)}°${lLon >= 0 ? "e" : "w"}"
 
   // The ground's lines as 3D ribbons, built apart from the widget (so the launcher's main thread only reads
   // them): the level's borders and shores, the detailed region's shores and roads, the world's coarse shores
@@ -915,8 +1006,7 @@ face "sky.net" {
   let flying = len(airM) > 0
   // Seconds since the tick the planes were placed at. Until the handler below has run for a new tick, the
   // clock says (a stale flyT on new positions threw every plane forward for a frame, then back).
-  let fe = flyAt == tick ? clamp(flyT, 0, tstep + 2) : clamp(clk - tick, 0, tstep + 2)
-  on tick { flyT = max(clk - value, 0); flyAt = value }
+  on tick { flyT = max(clk - value, 0); flyAt = value; fcam = fG ? {eye: eye, cam: cam} : null }
   on raw {
     let fresh = value.filter(a => get(born, a.hex, null) == null)
     if len(fresh) > 0 {
@@ -933,7 +1023,7 @@ face "sky.net" {
   let townS = !layers.labels || !nearL ? [] : cities.filter(c => abs(c.la - lLat) + abs(c.lo - lLon) < span * 1.5).take(lD < 300 ? 30 : 12)
     .map(c => {k: "p", name: c.name, v: [RE * cos(rad(c.la)) * sin(rad(c.lo)), RE * sin(rad(c.la)), RE * cos(rad(c.la)) * cos(rad(c.lo))]})
   let nameS = !layers.labels ? [] : names.filter(c => (c.k == "n") == (lv == 0) && (c.k != "p" || !nearL) && dot(c.v, eUH) > RE * (lv == 0 ? 0.5 : 0.2) && abs(c.la - lLat) < span * 1.6 + 10).take(lv == 0 ? 70 : 90)
-  let camH = hold != null ? hold.cam : cam
+  let camH = hold != null ? hold.cam : fG && fcam != null ? fcam.cam : cam
   let labels2d = reduce((townS + nameS)
     .filter(c => dot(c.v, eyeH) > RE2)
     .map(c => merge(c, {q: project(c.v, camH, W, H)}))
@@ -1013,6 +1103,16 @@ face "sky.net" {
       color: on ? accent : alpha(foreground, 0.8)
       background: on ? alpha(accent, 0.2) : alpha(foreground, 0.07)
       radius: 2 * corners
+    }
+  }
+
+  // A turning arc: something is loading. It reads `time`, so it animates only while it shows.
+  component Spinner(s = 16) {
+    Canvas {
+      width: s
+      height: s
+      arc(s / 2, s / 2, s / 2 - 1.5, 0, 360, stroke: alpha(accent, 0.2), width: 2)
+      arc(s / 2, s / 2, s / 2 - 1.5, time * 300, 110, stroke: accent, width: 2, cap: round)
     }
   }
 
@@ -1245,19 +1345,24 @@ face "sky.net" {
           }
         }
         // 🔒: the globe takes drags and pinches and the home screen holds still; the launcher shows its own chip at the top.
-        Box { onTap: { locked = !locked; fingers = []; moved = false; commitN = commitN + 1 }; Chip { label: locked ? "🔒" : "🔓"; on: locked; w: 40 } }
         Box { onTap: { forceAt3 = [fixed(lookLat ?? lat ?? 0, 1), fixed(lookLon ?? lon ?? 0, 1), dist >= 1500 ? hs : 8]; forceAt = clk }; Chip { label: refreshing ? "…" : "↻"; on: refreshing; w: 40 } }
-        Box { onTap: settingsOpen = !settingsOpen; Chip { label: "⚙"; on: settingsOpen; w: 40 } }
+        Box { onTap: { searchOpen = !searchOpen; settingsOpen = false }; Chip { label: "🔍"; on: searchOpen; w: 40 } }
+        Box { onTap: { settingsOpen = !settingsOpen; searchOpen = false }; Chip { label: "⚙"; on: settingsOpen; w: 40 } }
       }
       // What is going on, the whole width under the title.
       Column {
         gap: 2
+        Row {
+        gap: 6
+        align: center
+        if stLoad { Spinner { s: 12 } }
         Text {
-          text: lat == null ? "locating…" : fast && wsum == null ? "fetching every plane in the world…" : pMode == "bub" ? "${place} · ${fmtNum(wTotal)} planes worldwide" : pMode == "wait" ? " · loading this area's planes…" : pMode == "cells" && len(raw) == 0 ? "loading this region's planes…" : pMode == "std" && acs == null ? "fetching planes…" : len(raw) == 0 ? "no planes yet · retrying" : "${place} · ${len(planes)} planes" + (clk - newest > 150 ? " · as of ${round((clk - newest) / 60)} min ago" : "")
+          text: lat == null ? "locating…" : fast && wsum == null ? "fetching every plane in the world…" : pMode == "bub" ? "${viewing} · ${fmtNum(wTotal)} planes worldwide" : pMode == "wait" ? " · loading this area's planes…" : pMode == "cells" && len(raw) == 0 ? "loading this region's planes…" : pMode == "std" && acs == null ? "fetching planes…" : len(raw) == 0 ? "no planes yet · retrying" : "${viewing} · ${len(planes)} planes" + (clk - newest > 150 ? " · as of ${round((clk - newest) / 60)} min ago" : "")
           style: small
           font: mono
           color: muted
           maxLines: 1
+        }
         }
         if len(raw) > 0 || pMode == "bub" {
           Text {
@@ -1295,6 +1400,62 @@ face "sky.net" {
           }
         }
       }
+      }
+
+      if searchOpen {
+        Column {
+          gap: 8
+          padding: 12
+          background: alpha(background, 0.92)
+          border: 1
+          borderColor: alpha(accent, 0.4)
+          radius: 2 * corners
+          Text { text: "find a flight"; style: label; font: mono; color: muted }
+          Input {
+            text: findQ
+            font: mono
+            placeholder: "flight number · AC123, ACA123 or a registration"
+            onChange: { findT = value; sugOn = true }
+            onSubmit: { findQ = upper(trim(value)); findT = findQ; findN = findN + 1; findGo = false; sugOn = false }
+          }
+          // Suggestions under the field: planes already on the phone whose call sign or registration starts with what is typed.
+          if len(sugL) > 0 {
+            Column {
+              gap: 0
+              background: alpha(foreground, 0.05)
+              radius: 2 * corners
+              for s in sugL {
+                Row {
+                  gap: 8
+                  align: center
+                  padding: [10, 9]
+                  onTap: { findQ = upper(s[0] != "" ? s[0] : s[1]); findT = findQ; findN = findN + 1; findGo = false; sugOn = false }
+                  Text { text: "✈"; font: mono; style: small; color: accent }
+                  Text { text: s[0] != "" ? s[0] : s[1]; font: mono; style: body; color: foreground; maxLines: 1 }
+                  Text { text: s[0] != "" && s[1] != "" ? s[1] : ""; font: mono; style: small; color: muted; maxLines: 1 }
+                  Spacer { weight: 1 }
+                  Text { text: s[4] != "" ? (s[3] != "" ? "${s[3]} → ${s[4]}" : "→ ${s[4]}") : s[2]; font: mono; style: small; color: muted; maxLines: 1 }
+                }
+              }
+            }
+          } else if sugOn && len(trim(findT)) >= 2 && sugR == null {
+            Row { gap: 8; align: center; Spinner { s: 14 }; Text { text: "looking through saved planes…"; style: small; font: mono; color: muted } }
+          }
+          if findQ != "" && !sugOn {
+            Row {
+              gap: 8
+              align: center
+              if findBusy { Spinner { s: 14 } }
+              Text {
+                text: findBusy ? "looking for ${findQ}… (saved planes, then adsbdb and adsb.lol)" : findF[0] == "none" ? "${findQ} isn't flying now, or isn't sending its position" : "found ${findF[3] ?? findQ}"
+                style: small
+                font: mono
+                weight: 1
+                color: !findBusy && findF[0] == "none" ? yellow : muted
+              }
+            }
+          }
+        }
       }
 
       if settingsOpen {
@@ -1341,7 +1502,7 @@ face "sky.net" {
       Row {
         weight: 1
         Spacer { weight: 1 }
-        if !settingsOpen && screenInset < 120 {
+        if !settingsOpen && !searchOpen && screenInset < 120 {
           Column {
             gap: 6
             justify: center
@@ -1358,11 +1519,23 @@ face "sky.net" {
         }
       }
 
+      if selP == null && findGo && sel != null {
+        Row {
+          gap: 8
+          align: center
+          padding: [8, 6]
+          background: alpha(background, 0.85)
+          radius: 2 * corners
+          Spinner { s: 14 }
+          Text { text: "flying to ${findF[3] != null && findF[3] != "" ? findF[3] : findQ}, waiting for its position…"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: { findGo = false; sel = null; follow = false } }
+        }
+      }
       if selP != null {
         PlaneCard { p: selP }
       } else {
         Text {
-          text: locked ? "drag: move · flick: glide · pinch: zoom · twist: rotate · two fingers up/down: tilt" : "tap a plane or a number · 🔓 to drag and pinch"
+          text: locked ? "drag: move · flick: glide · pinch: zoom · twist: rotate · two fingers up/down: tilt" : "tap a plane or a number to see it"
           style: small
           font: mono
           color: muted
@@ -1370,6 +1543,25 @@ face "sky.net" {
           padding: [8, 4]
           background: alpha(background, 0.75)
           radius: 2 * corners
+        }
+      }
+      // 🔒 at the bottom, in thumb reach: on, the globe takes drags and pinches and the home screen holds still.
+      if screenInset < 120 {
+        Row {
+          fill: width
+          justify: center
+          Row {
+            gap: 8
+            align: center
+            padding: [16, 10]
+            background: locked ? alpha(accent, 0.3) : alpha(background, 0.9)
+            border: 1
+            borderColor: alpha(accent, locked ? 0.9 : 0.45)
+            radius: 22
+            onTap: { locked = !locked; fingers = []; moved = false; commitN = commitN + 1 }
+            Text { text: locked ? "🔒" : "🔓"; style: body }
+            Text { text: locked ? "moving the globe · tap to stop" : "tap to drag & zoom the globe"; font: mono; style: small; color: locked ? accent : foreground; maxLines: 1 }
+          }
         }
       }
       Spacer { height: screenInset }

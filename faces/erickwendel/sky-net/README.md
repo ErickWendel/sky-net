@@ -17,7 +17,8 @@ It draws only while its page is on screen and runs nothing in the background. Do
 ## Using it
 
 - From far off, each region shows as a bubble with its number of planes; tap one to fly there.
-- Tap 🔒 to drag, flick, pinch to zoom, twist to turn and move two fingers up or down to tilt. Tap it again to give swipes back to the home screen.
+- Tap the 🔒 button at the bottom to drag, flick, pinch to zoom, twist to turn and move two fingers up or down to tilt. Tap it again to give swipes back to the home screen.
+- 🔍 finds a flight by its number (AC123 or ACA123), call sign or registration. Suggestions from the planes already on the phone show as you type; tap one, and the globe flies to that plane and follows it.
 - The buttons on the side zoom, tilt, go home and show the whole globe; ⚙ picks the city and the data source.
 
 ## Data and credits
