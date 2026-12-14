@@ -902,7 +902,9 @@ face "sky 3d" {
   let r3 = trailP.map(p => {
     n: len(p.pts),
     c: p.c,
-    pts: flatten(range(len(p.pts)).map(i => [p.pts[i], norm(cross(p.pts[min(i + 1, len(p.pts) - 1)], p.pts[max(i - 1, 0)])).map(c => c * 0.75 * kpd)]).map(z => [[z[0][0] + z[1][0], z[0][1] + z[1][1], z[0][2] + z[1][2]], [z[0][0] - z[1][0], z[0][1] - z[1][1], z[0][2] - z[1][2]]]))
+    pts: flatten(range(len(p.pts)).map(i => [p.pts[i], cross(p.pts[min(i + 1, len(p.pts) - 1)], p.pts[max(i - 1, 0)])])
+      // Two fixes at the same spot give no direction: normalizing it blew the ribbon up into huge pale triangles.
+      .map(z => [z[0], z[1], sqrt(dot(z[1], z[1]))]).map(z => [z[0], z[2] > 0.001 ? z[1].map(c => c / z[2] * 0.75 * kpd) : [0, 0, 0]]).map(z => [[z[0][0] + z[1][0], z[0][1] + z[1][1], z[0][2] + z[1][2]], [z[0][0] - z[1][0], z[0][1] - z[1][1], z[0][2] - z[1][2]]]))
   })
   let r3g = scan(r3, (a, r) => a.e + 2 * r.n > 990 ? {g: a.g + 1, o: 0, e: 2 * r.n} : {g: a.g, o: a.e, e: a.e + 2 * r.n}, {g: 0, o: 0, e: 0})
   let m3 = values(groupBy(range(len(r3)), i => r3g[i].g)).map(ix => mesh(
@@ -1102,7 +1104,8 @@ face "sky 3d" {
           let q = dot(v, eye) > RE2 ? project(v, cam, W, H) : null
           if q != null {
             rect(q.x - 4, q.y - 4, 8, 8, stroke: accent, width: 1.2)
-            text(a.code, q.x + 8, q.y, size: 11, bold: true, color: accent, font: mono)
+            // Left of and under its box: the city it serves usually has its name just right of the same spot.
+            text(a.code, q.x - 7, q.y + 10, size: 11, bold: true, color: accent, font: mono, align: "end")
           }
         }
       }
@@ -1134,6 +1137,8 @@ face "sky 3d" {
       let sq = sa != null && dot(sa.u, eye) * RE > RE2 ? project([sa.P[0] + sa.V[0] * fe, sa.P[1] + sa.V[1] * fe, sa.P[2] + sa.V[2] * fe], cam, W, H) : null
       if sq != null {
         circle(sq.x, sq.y, 22, stroke: accent, width: 2)
+        // On a backing, so the names under it stay out of the way.
+        rect(sq.x + 22, sq.y - 24, len(sa.p.call) * 8.2 + 8, 20, radius: 3, color: alpha(background, 0.85))
         text(sa.p.call, sq.x + 26, sq.y - 14, size: 13, bold: true, color: accent, font: mono)
       }
     }
@@ -1420,6 +1425,15 @@ face "sky 3d" {
             Text { text: fr.destination.iata_code ?? fr.destination.icao_code; style: title; font: mono; align: end; maxLines: 1 }
             Text { text: lower(fr.destination.municipality ?? fr.destination.name); style: label; font: mono; color: muted; align: end; maxLines: 1 }
           }
+        }
+      } else if !p.guess && p.orig != "" && p.dest != "" {
+        // The route this widget already knows (from an earlier lookup), while adsbdb is asked for the airports' names.
+        Row {
+          gap: 10
+          align: center
+          Text { text: p.orig; style: title; font: mono; maxLines: 1; weight: 1 }
+          Text { text: "──✈──"; font: mono; color: accent }
+          Text { text: p.dest; style: title; font: mono; align: end; maxLines: 1; weight: 1 }
         }
       } else {
         Text { text: (route == null && p.call != upper(p.id) ? "looking up the route…" : "route unknown") + (p.guess && p.dest != "" ? " · flown to ${p.dest}, the likeliest airport ahead (a guess) · ${fmtNum(round(p.toGo))} km" : ""); style: small; font: mono; color: muted; maxLines: 2 }

@@ -2,6 +2,10 @@
 
 Live aircraft on a 3D globe. Zoom from the whole planet down to your street and tilt toward the horizon: planes fly at their altitude with trails, over real shores, roads, cities and airports. Tap a plane for its route, aircraft and flight data.
 
+<img src="https://raw.githubusercontent.com/ErickWendel/sky-net/main/screenshot.jpg" width="300" alt="sky.net on a phone, with a selected flight's route, aircraft and altitude">
+
+Source and updates: [github.com/ErickWendel/sky-net](https://github.com/ErickWendel/sky-net)
+
 ## Works offline
 
 Planes already downloaded keep flying to their destinations (their known route, or the likeliest airport ahead) and land there, so without a connection the globe still opens with every saved plane where it should be by now. The maps are cut into tiles once, on the first run (about 70 MB of Natural Earth data), and kept on the phone.
