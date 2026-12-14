@@ -1373,7 +1373,6 @@ face "sky.net" {
             }
           }
         }
-        Box { onTap: { layersOpen = !layersOpen; searchOpen = false; settingsOpen = false }; SideBtn { icon: "◫"; cap: "layers"; on: layersOpen } }
         Box { onTap: { searchOpen = !searchOpen; settingsOpen = false; layersOpen = false }; SideBtn { icon: "🔍"; cap: "search"; on: searchOpen } }
         Box { onTap: { settingsOpen = !settingsOpen; searchOpen = false; layersOpen = false }; SideBtn { icon: "⚙"; cap: "settings"; on: settingsOpen } }
       }
@@ -1417,7 +1416,11 @@ face "sky.net" {
           border: 1
           borderColor: alpha(accent, 0.4)
           radius: 2 * corners
-          Text { text: "show on the map"; style: label; font: mono; color: muted }
+          Row {
+            align: center
+            Text { text: "show on the map"; style: label; font: mono; color: muted; weight: 1 }
+            Text { text: "✕"; color: accent; padding: [10, 4]; onTap: layersOpen = false }
+          }
           for l in [["coast", "shores", "coastlines and big lakes"], ["borders", "borders", "countries, states and provinces"], ["roads", "roads", "highways, smaller roads up close"], ["grid", "grid", "latitude and longitude lines"], ["labels", "names", "places and airports"], ["trails", "trails", "the path each plane just flew"]] {
             Row {
               gap: 10
@@ -1564,6 +1567,7 @@ face "sky.net" {
             if selP == null {
               Box { onTap: { follow = false; dist = 22000 }; SideBtn { icon: "◯"; cap: "globe"; on: dist > 7000 } }
             }
+            Box { onTap: { layersOpen = true; searchOpen = false; settingsOpen = false }; SideBtn { icon: "◫"; cap: "layers" } }
           }
         }
       }
