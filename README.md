@@ -4,6 +4,9 @@ Live aircraft on a 3D globe, as a face for [omalauncher](https://github.com/Simo
 
 Zoom from the whole planet down to your city and tilt toward the horizon. Planes fly at their altitude with trails, over real shores, highways, cities and airports. Tap a plane for its route and flight data.
 
+- **Works offline.** Planes already downloaded keep flying to their destinations (their known route, or the likeliest airport ahead), and the maps are cut into tiles once and kept on the phone. Without a connection the globe still opens, with every saved plane where it should be by now.
+- **Light on battery.** It only draws while its page is on screen, and nothing runs in the background. Downloads are small and spaced out: the whole world once every 15 minutes, a close-up area once a minute.
+
 ![preview](faces/erickwendel/sky-net/preview.png)
 
 ## Install

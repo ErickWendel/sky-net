@@ -1,5 +1,5 @@
 face "sky 3d" {
-  meta { description: "sky.net: live aircraft on a 3D globe. Zoom from the whole planet down to your city and tilt toward the horizon; planes fly at their altitude with trails, over real shores, highways, cities and airports. Tap a plane for its route and flight data. Fast mode: every plane in the world in one download, as counts per region from far off and planes up close; borders, names and maps cut into tiles once, so they show at once. Data: OpenSky, adsb.lol, adsbdb.com, Natural Earth; world coastlines and globe style from weather net by boogercheeseonrye (MIT)"; version: "4.0"; license: "MIT"; category: "world"; owl: 29 }
+  meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "4.1"; license: "MIT"; category: "world"; owl: 29 }
 
   requires { pacman: ["curl", "jq"] }
 
@@ -68,6 +68,12 @@ face "sky 3d" {
   state inG = false
   state vel = [0, 0]
   state glide = null
+  // Two fingers do one thing per gesture, whichever shows first: zoom (spread), turn (twist) or tilt (both up or
+  // down). Before, every pinch also turned and tilted the view by the small twist and drift fingers always have.
+  state g2 = ""
+  state gZ = 1
+  state gT = 0
+  state gY = 0
   // Seconds since the planes were last placed (tick): each frame flies them on from there.
   state flyT = 0
   state flyAt = 0
@@ -416,7 +422,7 @@ face "sky 3d" {
   let cLat = round(qLat ?? lat ?? 0)
   let cLon = round(qLon ?? lon ?? 0)
   // std: the areas way · bub: bubbles · cells: the regions' planes · live: adsb.lol up close (or while stale)
-  let pMode = !optOn ? "std" : qD >= 1500 ? "bub" : (qD < 400 || stale) && acsHit ? "live" : "cells"
+  let pMode = !optOn ? "std" : qD >= 1500 ? "bub" : (qD < 400 || stale) && acsHit ? "live" : stale ? "wait" : "cells"
   source cells = cmd(pMode == "cells" ? "bash -c ${sh(CELLS)} sky3d ${cLat} ${cLon} ${wT} ${wR} ${sh(JOIN)}" : "true") every 120s timeout 30s
   source acStatus = file("~/.cache/sky3d/status.txt")
   let stF = split(acStatus ?? "", "|")
@@ -426,7 +432,7 @@ face "sky 3d" {
   // hex|call|type|reg|lat|lon|alt ft|kt|track|ft/min|°/s|seen at|dest lat|dest lon|dest|origin|squawk|guessed|
   // where it is and where it lands on the unit sphere (x y z, x y z)|the angle between: the scripts work these out
   // (JOIN), so the launcher's main thread only reads them.
-  let rawNow = lines(pMode == "bub" ? "" : pMode == "cells" ? cells ?? "" : acs ?? "").map(l => split(l, "|")).filter(f => len(f) > 24).map(f => {
+  let rawNow = lines(pMode == "bub" || pMode == "wait" ? "" : pMode == "cells" ? cells ?? "" : acs ?? "").map(l => split(l, "|")).filter(f => len(f) > 24).map(f => {
     hex: f[0], call: f[1] == "" ? upper(f[0]) : f[1], type: f[2], reg: f[3],
     la0: num(f[4]), lo0: num(f[5]), alt0: num(f[6], 0), gs: num(f[7], 0), trk0: num(f[8], 0), vs: num(f[9], 0), tr: num(f[10], 0), t0: num(f[11], 0),
     dest: f[14], orig: f[15], squawk: f[16], guess: f[17] == "1",
@@ -435,12 +441,15 @@ face "sky 3d" {
     om: num(f[24], 0)
   })
   // While another area's planes load (a move, a zoom), the ones on screen stay instead of vanishing.
+  // Bubbles no longer empty it: coming back down from them (a tap on a bubble, zooming in), the last planes stay
+  // until the new area's arrive. With the worldwide data stale, a new area waits for adsb.lol (wait) instead of
+  // reading hours-old regions, whose planes had mostly landed: that showed an empty map.
   state keepRaw = []
-  on rawNow { if !inG && (len(value) > 0 || pMode == "bub") { keepRaw = value } }
+  on rawNow { if !inG && len(value) > 0 { keepRaw = value } }
   // During a drag, pinch or glide the planes on screen stay the same: a new area swapped in mid-gesture
   // rebuilt every plane, trail and label on the main thread while the globe was moving (the 21:34 restart).
-  on inG { if !value && (len(rawNow) > 0 || pMode == "bub") { keepRaw = rawNow } }
-  let raw = inG && (len(keepRaw) > 0 || pMode == "bub") ? keepRaw : len(rawNow) > 0 ? rawNow : keepRaw
+  on inG { if !value && len(rawNow) > 0 { keepRaw = rawNow } }
+  let raw = inG && len(keepRaw) > 0 ? keepRaw : len(rawNow) > 0 ? rawNow : keepRaw
   let flights = raw.map(a => merge(a, {
     kms: a.gs * 0.000514444,
     klo: 111.32 * max(cos(rad(a.la0)), 0.1),
@@ -1142,6 +1151,7 @@ face "sky 3d" {
             vel = [0, 0]
           }
           if len(touches) > 0 { glide = null; lastT = clk }
+          if len(touches) == 2 && len(fingers) != 2 { g2 = ""; gZ = 1; gT = 0; gY = 0 }
           if len(touches) == 2 && len(fingers) == 2 && touches[0].id == fingers[0].id && touches[1].id == fingers[1].id {
             let a = fingers[0]
             let b = fingers[1]
@@ -1151,10 +1161,19 @@ face "sky 3d" {
             let d1 = sqrt(pow(c.x - e.x, 2) + pow(c.y - e.y, 2))
             let tw = deg(atan2(e.y - c.y, e.x - c.x)) - deg(atan2(b.y - a.y, b.x - a.x))
             let mdy = (c.y + e.y - a.y - b.y) / 2
-            // Pinch zooms, twist turns, both fingers up or down tilt: the camera itself, at once.
-            dist = clamp(dist * max(d0, 1) / max(d1, 1), 2, 40000)
-            if abs(tw) < 30 { yaw = yaw - tw }
-            tilt = clamp(tilt - mdy * 0.3, 8, 89)
+            // Pinch zooms, twist turns, both fingers up or down tilt: only the one chosen for this gesture.
+            let twc = abs(tw) < 30 ? tw : 0
+            let z = gZ * max(d1, 1) / max(d0, 1)
+            let t = gT + twc
+            let y = gY + mdy
+            let m = g2 != "" ? g2 : abs(z - 1) > 0.1 ? "zoom" : abs(t) > 20 ? "turn" : abs(y) > 45 && abs(z - 1) < 0.05 ? "tilt" : ""
+            gZ = z
+            gT = t
+            gY = y
+            g2 = m
+            if m == "zoom" { dist = clamp(dist * max(d0, 1) / max(d1, 1), 2, 40000) }
+            if m == "turn" { yaw = yaw - twc }
+            if m == "tilt" { tilt = clamp(tilt - mdy * 0.3, 8, 89) }
             moved = true
           } else if len(touches) == 1 && len(fingers) == 1 && touches[0].id == fingers[0].id {
             let dx = touches[0].x - fingers[0].x
@@ -1191,7 +1210,8 @@ face "sky 3d" {
     // ── the HUD ──
     Column {
       fill: true
-      padding: [screenLeft + 16, screenTop + 10, screenRight + 16, 12]
+      // Locked, the launcher's chip sits at the top: the HUD moves down under it.
+      padding: [screenLeft + 16, screenTop + (locked ? 52 : 10), screenRight + 16, 12]
       gap: 10
 
       // Title, status and layers on a dark backing, so planes and labels under them never hide them.
@@ -1219,6 +1239,8 @@ face "sky 3d" {
             }
           }
         }
+        // 🔒: the globe takes drags and pinches and the home screen holds still; the launcher shows its own chip at the top.
+        Box { onTap: { locked = !locked; fingers = []; moved = false; commitN = commitN + 1 }; Chip { label: locked ? "🔒" : "🔓"; on: locked; w: 40 } }
         Box { onTap: { forceAt3 = [fixed(lookLat ?? lat ?? 0, 1), fixed(lookLon ?? lon ?? 0, 1), dist >= 1500 ? hs : 8]; forceAt = clk }; Chip { label: refreshing ? "…" : "↻"; on: refreshing; w: 40 } }
         Box { onTap: settingsOpen = !settingsOpen; Chip { label: "⚙"; on: settingsOpen; w: 40 } }
       }
@@ -1226,7 +1248,7 @@ face "sky 3d" {
       Column {
         gap: 2
         Text {
-          text: lat == null ? "locating…" : fast && wsum == null ? "fetching every plane in the world…" : pMode == "bub" ? "${place} · ${fmtNum(wTotal)} planes worldwide" : pMode == "cells" && len(raw) == 0 ? "loading this region's planes…" : pMode == "std" && acs == null ? "fetching planes…" : len(raw) == 0 ? "no planes yet · retrying" : "${place} · ${len(planes)} planes" + (clk - newest > 150 ? " · as of ${round((clk - newest) / 60)} min ago" : "")
+          text: lat == null ? "locating…" : fast && wsum == null ? "fetching every plane in the world…" : pMode == "bub" ? "${place} · ${fmtNum(wTotal)} planes worldwide" : pMode == "wait" ? " · loading this area's planes…" : pMode == "cells" && len(raw) == 0 ? "loading this region's planes…" : pMode == "std" && acs == null ? "fetching planes…" : len(raw) == 0 ? "no planes yet · retrying" : "${place} · ${len(planes)} planes" + (clk - newest > 150 ? " · as of ${round((clk - newest) / 60)} min ago" : "")
           style: small
           font: mono
           color: muted
@@ -1331,30 +1353,11 @@ face "sky 3d" {
         }
       }
 
-      // 🔒 at the bottom middle: locked, the globe takes drags and pinches and the home screen holds still.
-      Column {
-        align: center
-        Box {
-          onTap: { locked = !locked; fingers = []; moved = false; commitN = commitN + 1 }
-          Text {
-            text: locked ? "🔒  globe locked · tap to unlock" : "🔓  tap to lock and move the globe"
-            font: mono
-            style: small
-            padding: [16, 11]
-            color: locked ? accent : foreground
-            background: locked ? alpha(accent, 0.22) : alpha(background, 0.85)
-            border: 1
-            borderColor: alpha(accent, locked ? 0.8 : 0.45)
-            radius: 4 * corners
-          }
-        }
-      }
-
       if selP != null {
         PlaneCard { p: selP }
       } else {
         Text {
-          text: locked ? "drag: move · flick: glide · pinch: zoom · twist: rotate · two fingers up/down: tilt" : "tap a plane or a number · lock to drag and pinch"
+          text: locked ? "drag: move · flick: glide · pinch: zoom · twist: rotate · two fingers up/down: tilt" : "tap a plane or a number · 🔓 to drag and pinch"
           style: small
           font: mono
           color: muted
