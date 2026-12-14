@@ -154,8 +154,8 @@ face "sky.net" {
       kk='{ x = ($6 - o + 540) % 360 - 180; if (x < 0) x = -x; y = $5 - a; if (y < 0) y = -y; k = y + x * 0.7 }'
       awk -F'|' -v a="$cla" -v o="$clo" -v r="$R" -v now="$(date +%s)" "NF > 24 && \$12 > now - 1800 $kk k < r" "$pool" > "$d/near.$$"
       wt=$(awk 'NR == 1 { print $2 }' "$d/world/sum.txt" 2>/dev/null)
-      if [ -n "$wt" ] && [ $(( $(date +%s) - wt )) -lt 1800 ] && [ -s "$d/world/all.txt" ]; then
-        awk -F'|' -v a="$cla" -v o="$clo" -v r="$R" "FILENAME == ARGV[1] { s[\$1] = 1; next } !(\$1 in s) && NF >= 12 $kk k < r { print k \"|\" \$0 }" "$d/near.$$" "$d/world/all.txt" | sort -t'|' -k1,1g | head -300 | cut -d'|' -f2- > "$d/wr.$$"
+      if [ -n "$wt" ] && [ $(( $(date +%s) - wt )) -lt 1800 ] && ls "$d"/world/c/*.txt > /dev/null 2>&1; then
+        awk -F'|' -v a="$cla" -v o="$clo" -v r="$R" "FILENAME == ARGV[1] { s[\$1] = 1; next } !(\$1 in s) && NF >= 12 $kk k < r { print k \"|\" \$0 }" "$d/near.$$" "$d"/world/c/*.txt | sort -t'|' -k1,1g | head -300 | cut -d'|' -f2- > "$d/wr.$$"
         [ -s "$d/wr.$$" ] && awk "$JOIN" "$rt" "$ap" "$d/wr.$$" >> "$d/near.$$"; rm -f "$d/wr.$$"
       fi
       awk -F'|' -v a="$cla" -v o="$clo" "$kk { print k \"|\" \$0 }" "$d/near.$$" | sort -t'|' -k1,1g | head -300 | cut -d'|' -f2- > "$d/near2.$$"; rm -f "$d/near.$$"
@@ -511,9 +511,9 @@ face "sky.net" {
   // adsbdb; last, adsb.lol is asked where that call sign is now. Prints hex|lat|lon|call, or none|what was asked.
   let FIND = """
     q=$(printf %s "$1" | tr a-z A-Z | tr -cd 'A-Z0-9-'); d=~/.cache/sky3d
-    # Only a plane seen in the last 10 minutes, the newest copy: an older one has often landed since, and would
+    # Only a plane seen in the last 20 minutes (5 when it was low, near landing), the newest copy: an older one has often landed since, and would
     # never show up on the map to be followed (it used to find ACA174 an hour after it landed).
-    look() { awk -F'|' -v q="$1" -v now="$(date +%s)" '(toupper($2) == q || toupper($4) == q || toupper($1) == q) && $12 > now - 600 && $12 > bt { bt = $12; b = $1 "|" $5 "|" $6 "|" $2 } END { if (b != "") print b }' "$d/pool.txt" "$d/world/all.txt" 2>/dev/null; }
+    look() { awk -F'|' -v q="$1" -v now="$(date +%s)" '(toupper($2) == q || toupper($4) == q || toupper($1) == q) && ($12 > now - 1200 && ($7 + 0 > 10000 || $12 > now - 300)) && $12 > bt { bt = $12; b = $1 "|" $5 "|" $6 "|" $2 } END { if (b != "") print b }' "$d/pool.txt" "$d"/world/c/*.txt 2>/dev/null; }
     r=$(look "$q"); icao=""
     if [ -z "$r" ]; then
       icao=$(curl -s -m 8 "https://api.adsbdb.com/v0/callsign/$q" | jq -r '.response.flightroute.callsign_icao // empty' 2>/dev/null | tr -cd 'A-Z0-9')
@@ -536,7 +536,7 @@ face "sky.net" {
   // The search asked last is still running: its answer ends with the findN it was asked with.
   let findBusy = findQ != "" && (len(findF) < 5 || num(findF[4], -1) != findN)
   // Suggestions while typing, from the planes already on the phone (no network): call signs and registrations
-  // that start with what is typed, up to 6. Prints call|reg|type|origin|dest|hex.
+  // that start with what is typed, up to 6. Routes come from the ones already looked up (routes.tsv). Prints call|reg|type|origin|dest|hex.
   let SUG = """
     q=$(printf %s "$1" | tr a-z A-Z | tr -cd "A-Z0-9-"); d=~/.cache/sky3d
     [ ${#q} -ge 2 ] || exit 0
@@ -544,11 +544,13 @@ face "sky.net" {
     awk -F"|" -v q="$q" -v now="$(date +%s)" '
       BEGIN { n = split("AC ACA WS WJA PD POE F8 FLE TS TSC WG SWG AA AAL DL DAL UA UAL WN SWA B6 JBU AS ASA NK NKS F9 FFT G4 AAY BA BAW VS VIR LH DLH AF AFR KL KLM IB IBE EI EIN LX SWR OS AUA SN BEL AZ ITY TP TAP SK SAS AY FIN LO LOT U2 EZY FR RYR W6 WZZ TK THY EK UAE QR QTR EY ETD ET ETH MS MSR SA SAA AI AIC QF QFA NZ ANZ VA VOZ NH ANA JL JAL KE KAL CX CPA SQ SIA CA CCA MU CES CZ CSN LA LAN JJ TAM G3 GLO AD AZU AM AMX AV AVA CM CMP Y4 VOI", m, " "); for (i = 1; i < n; i += 2) icao[m[i]] = m[i + 1]
         q2 = ""; if (match(q, /^[A-Z0-9][A-Z0-9][0-9]/) && (substr(q, 1, 2) in icao)) q2 = icao[substr(q, 1, 2)] substr(q, 3) }
+      FILENAME == ARGV[1] { org[$1] = $4; dst[$1] = $7; next }
       { c = toupper($2); r = toupper($4); rr = r; gsub("-", "", rr); qq = q; gsub("-", "", qq) }
-      $1 in seen || $12 < now - 1200 { next }
+      $1 in seen || $12 < now - 2700 { next }
       (c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)) {
-        seen[$1] = 1; print ($15 == "" ? 1 : 0) "\t" length(c) "\t" $2 "|" $4 "|" $3 "|" $16 "|" $15 "|" $1
-      }' "$d/pool.txt" "$d/world/all.txt" 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
+        seen[$1] = 1; o = $16; t = $15; if (t == "" && c in dst) { o = org[c]; t = dst[c] }
+        print (t == "" ? 1 : 0) "\t" length(c) "\t" $2 "|" $4 "|" $3 "|" o "|" t "|" $1
+      }' "$d/routes.tsv" "$d/pool.txt" "$d"/world/c/*.txt 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
   """
   state findT = ""
   state sugOn = false
