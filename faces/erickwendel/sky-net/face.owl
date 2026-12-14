@@ -1,4 +1,4 @@
-face "sky 3d" {
+face "sky.net" {
   meta { description: "Live aircraft on a 3D globe: zoom from the planet to your street, tap a plane for its route. Works offline from saved planes and maps; light on battery, it animates only while on screen."; version: "4.1"; license: "MIT"; category: "world"; owl: 29 }
 
   requires { pacman: ["curl", "jq"] }
