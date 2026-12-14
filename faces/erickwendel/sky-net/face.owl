@@ -370,7 +370,7 @@ face "sky 3d" {
   """
   // The download runs apart from the widget (it may take a minute); the widget only reads the saved files, which
   // are there at once on opening, offline too, and read again whenever the download replaces them.
-  source wKick = cmd(fast && lat != null ? "setsid bash -c ${sh(WORLD)} sky3d ${int(forceAt)} ${forceAt3[0]} ${forceAt3[1]} ${forceAt3[2]} < /dev/null > /dev/null 2>&1 &" : "true") every 60s timeout 10s
+  source wKick = cmd(fast && lat != null ? "setsid bash -c ${sh(WORLD)} sky3d ${sh(int(forceAt))} ${sh(forceAt3[0])} ${sh(forceAt3[1])} ${sh(forceAt3[2])} < /dev/null > /dev/null 2>&1 &" : "true") every 60s timeout 10s
   source wSumF = file("~/.cache/sky3d/world/sum.txt")
   source wRegF = file("~/.cache/sky3d/world/reg.txt")
   let wsum = wSumF == null ? null : wSumF + "\n" + (wRegF ?? "")
@@ -388,7 +388,7 @@ face "sky 3d" {
         for (y = fl((a - h) / 5) * 5; y < a + h; y += 5) for (x = fl((o - w) / 5) * 5; x < o + w; x += 5) { xx = x; while (xx < -180) xx += 360; while (xx >= 180) xx -= 360; f = y "_" xx; if (!(f in S)) { S[f] = 1; s += N[f] } }
         print k, (s > 300 ? 300 : s) } }'
   """
-  source bubN = cmd(fast ? "bash -c ${sh(BUBN)} sky3d ${wT} ${len(wRegF ?? '')}" : "true") every 24h timeout 20s
+  source bubN = cmd(fast ? "bash -c ${sh(BUBN)} sky3d ${sh(wT)} ${sh(len(wRegF ?? ''))}" : "true") every 24h timeout 20s
   let bubM = groupBy(lines(bubN ?? ""), l => words(l)[0])
   // When ↻ last fetched the region looked at again (the rest of the world keeps its 15-minute download).
   let wRl = wl.filter(l => startsWith(l, "R "))
@@ -413,7 +413,7 @@ face "sky 3d" {
   // would stand still where 20 minutes of flying left them, so under 1500 km they come live from adsb.lol instead.
   let stale = optOn && clk - max(wT, wR) > 1200
   // Also apart from the widget: it puts the area's saved planes in live.txt at once, then the fresh ones.
-  source acsKick = cmd(lat == null || !(useStd || qD < 400 || (stale && qD < 1500)) ? "true" : "setsid bash -c ${sh(ACS)} sky3d ${fixed(fLat, 1)} ${fixed(fLon, 1)} ${hs} ${int(forceAt)} ${qD < 400 ? 120 : 250} ${sh(JOIN)} < /dev/null > /dev/null 2>&1 &") every 60s timeout 10s
+  source acsKick = cmd(lat == null || !(useStd || qD < 400 || (stale && qD < 1500)) ? "true" : "setsid bash -c ${sh(ACS)} sky3d ${sh(fixed(fLat, 1))} ${sh(fixed(fLon, 1))} ${sh(hs)} ${sh(int(forceAt))} ${sh(qD < 400 ? 120 : 250)} ${sh(JOIN)} < /dev/null > /dev/null 2>&1 &") every 60s timeout 10s
   source acs = file("~/.cache/sky3d/live.txt")
   let acsHead = split(first(lines(acs ?? "")) ?? "", "|")
   // The live planes count for anywhere within about 150 km of the area they were fetched for (they cover
@@ -423,7 +423,7 @@ face "sky 3d" {
   let cLon = round(qLon ?? lon ?? 0)
   // std: the areas way · bub: bubbles · cells: the regions' planes · live: adsb.lol up close (or while stale)
   let pMode = !optOn ? "std" : qD >= 1500 ? "bub" : (qD < 400 || stale) && acsHit ? "live" : stale ? "wait" : "cells"
-  source cells = cmd(pMode == "cells" ? "bash -c ${sh(CELLS)} sky3d ${cLat} ${cLon} ${wT} ${wR} ${sh(JOIN)}" : "true") every 120s timeout 30s
+  source cells = cmd(pMode == "cells" ? "bash -c ${sh(CELLS)} sky3d ${sh(cLat)} ${sh(cLon)} ${sh(wT)} ${sh(wR)} ${sh(JOIN)}" : "true") every 120s timeout 30s
   source acStatus = file("~/.cache/sky3d/status.txt")
   let stF = split(acStatus ?? "", "|")
   let stT = num(stF[0], 0)
@@ -598,7 +598,7 @@ face "sky 3d" {
   let rLon = dist < 2500 && lookLon != null ? round(tLon) : round((lon ?? 0) * 2) / 2
   let bLon = 2.4 / max(cos(rad(rLat)), 0.2)
   source regionDone = file("~/.cache/sky3d/tiles/done-3")
-  source geo = cmd(lat == null ? "true" : "bash -c ${sh(MAP)} sky3d ${fixed(rLat, 1)} ${fixed(rLon, 1)} ${fixed(rLon - bLon, 2)} ${fixed(rLon + bLon, 2)} ${fixed(rLat - 2.4, 2)} ${fixed(rLat + 2.4, 2)} ${trim(regionDone ?? '') == '' ? 0 : 1}") every 24h timeout 300s
+  source geo = cmd(lat == null ? "true" : "bash -c ${sh(MAP)} sky3d ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(rLon - bLon, 2))} ${sh(fixed(rLon + bLon, 2))} ${sh(fixed(rLat - 2.4, 2))} ${sh(fixed(rLat + 2.4, 2))} ${sh(trim(regionDone ?? '') == '' ? 0 : 1)}") every 24h timeout 300s
   let mapL = lines(geo ?? "")
   let hasRegion = len(mapL) > 0
   // The region in detail only below 600 km: at 1100 km its ±2.4° box is a small patch of the view.
@@ -726,7 +726,7 @@ face "sky 3d" {
   let aHs = lv == 1 ? 25 : 4
   let aLat = lv == 0 ? 0 : lv == 1 ? round(tLat / 10) * 10 : round(tLat / 2) * 2
   let aLon = lv == 0 ? 0 : lv == 1 ? round(tLon / 10) * 10 : round(tLon / 2) * 2
-  source atTiles = cmd(lv == 0 || trim(tilesDone ?? "") == "" ? "true" : "bash -c ${sh(ATLAS)} sky3d ${lv} ${aLat} ${aLon} ${aHs}") every 24h timeout 30s
+  source atTiles = cmd(lv == 0 || trim(tilesDone ?? "") == "" ? "true" : "bash -c ${sh(ATLAS)} sky3d ${sh(lv)} ${sh(aLat)} ${sh(aLon)} ${sh(aHs)}") every 24h timeout 30s
   let atL = lines(lv == 0 ? atWorld ?? "" : atTiles ?? "")
   // n: a country's name, t: a state's or province's, p: a city; each: kind, rank, x,y,z on the globe, lon,lat,
   // name; most important first.
@@ -839,7 +839,7 @@ face "sky 3d" {
   let kpd = zB * 0.9326 / H
   let rings = dist < 150 ? [10, 25, 50] : dist < 900 ? [50, 100, 185] : [185]
   let gKinds = (layers.coast ? "c" : "") + ((layers.borders ?? true) ? "bs" : "") + (layers.roads ? (minorOn ? "Rr" : "R") : "")
-  source groundObj = cmd(lat == null ? "true" : "bash -c ${sh(GROUND)} sky3d ${lv} ${aLat} ${aLon} ${aHs} ${fixed(kpd, 3)} ${sh(gKinds == '' ? '-' : gKinds)} ${detailOn && trim(regionDone ?? '') != '' ? 1 : 0} ${fixed(rLat, 1)} ${fixed(rLon, 1)} ${fixed(bLon, 2)} ${layers.coast ? 1 : 0} ${fixed(lat, 2)} ${fixed(lon, 2)} ${join(rings, ',')} ${lv == 1 && trim(atTiles ?? '') != '' ? 1 : 0} ${sh(coastCoarse)}") every 24h timeout 30s
+  source groundObj = cmd(lat == null ? "true" : "bash -c ${sh(GROUND)} sky3d ${sh(lv)} ${sh(aLat)} ${sh(aLon)} ${sh(aHs)} ${sh(fixed(kpd, 3))} ${sh(gKinds == '' ? '-' : gKinds)} ${sh(detailOn && trim(regionDone ?? '') != '' ? 1 : 0)} ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(bLon, 2))} ${sh(layers.coast ? 1 : 0)} ${sh(fixed(lat, 2))} ${sh(fixed(lon, 2))} ${sh(join(rings, ','))} ${sh(lv == 1 && trim(atTiles ?? '') != '' ? 1 : 0)} ${sh(coastCoarse)}") every 24h timeout 30s
   let GMAT = {c: alpha(accent, 0.85), b: alpha(foreground, 0.6), s: alpha(foreground, 0.28), R: alpha(foreground, 0.42), r: alpha(foreground, 0.2), g: alpha(cyan, 0.6), ring: alpha(accent, 0.3)}
   let mGround = split(groundObj ?? "", "#--").filter(t => len(t) > 20).map(t => parseObj(t, GMAT))
 
@@ -859,7 +859,7 @@ face "sky 3d" {
   let gstep = dist > 9000 ? 15 : dist > 3500 ? 10 : dist > 1200 ? 5 : dist > 400 ? 2 : dist > 120 ? 1 : dist > 40 ? 0.5 : 0.25
   let gla0 = round(tLat / gstep) * gstep
   let glo0 = round(tLon / gstep) * gstep
-  source gridObj = cmd(!layers.grid ? "true" : "bash -c ${sh(GRID)} sky3d ${gla0} ${glo0} ${gstep} ${min(12, ceil(180 / gstep))} ${fixed(1.3 * kpd, 3)} ${fixed(SUN[0], 3)} ${fixed(SUN[1], 3)} ${fixed(SUN[2], 3)}") every 24h timeout 10s
+  source gridObj = cmd(!layers.grid ? "true" : "bash -c ${sh(GRID)} sky3d ${sh(gla0)} ${sh(glo0)} ${sh(gstep)} ${sh(min(12, ceil(180 / gstep)))} ${sh(fixed(1.3 * kpd, 3))} ${sh(fixed(SUN[0], 3))} ${sh(fixed(SUN[1], 3))} ${sh(fixed(SUN[2], 3))}") every 24h timeout 10s
   let GRMAT = {d0: alpha(cyan, 0.3), d1: alpha(cyan, 0.4), d2: alpha(cyan, 0.5), d3: alpha(cyan, 0.6), d4: alpha(cyan, 0.7), nt: alpha(blue, 0.3)}
   let mGrid = !layers.grid || gridObj == null || len(gridObj) < 20 ? null : parseObj(gridObj, GRMAT)
 
