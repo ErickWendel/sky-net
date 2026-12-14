@@ -55,7 +55,7 @@ face "sky 3d" {
   // the horizon as it comes close ──
   state lookLat = null     // null = home
   state lookLon = null
-  state dist = 4500        // km from the point looked at: opens on the globe, turned to home
+  state dist = 600         // km from the point looked at: opens over home, close enough that the planes themselves show (bubbles start at 1500)
   state tilt = 32          // degrees above the horizon, once close
   state yaw = 0            // 0 looks north
   state sel = null
@@ -893,11 +893,11 @@ face "sky 3d" {
     .map(b => merge(b, {v: [RE * cos(rad(b.la)) * sin(rad(b.lo)), RE * sin(rad(b.la)), RE * cos(rad(b.la)) * cos(rad(b.lo))], r: clamp(5 + sqrt(b.n) * (bLv == "A" ? 0.75 : 1.1), 7, 24)}))
 
   // Trails, where each plane really was at each fetch, as ribbons in the air ending at the plane: the 40 nearest.
-  // Fixes more than about 150 km behind are left out: an old one from another download would draw a long
+  // Fixes more than about 60 km behind are left out (15 minutes apart, worldwide data drew 200 km lines): an old one from another download would draw a long
   // straight line across the map.
   let trailP = !layers.trails || dist >= 7000 ? [] : airM.take(40).map(a => {
     c: alpha(a.c, 0.55),
-    pts: get(trails, a.p.id, []).filter(q => q[0] * a.u[0] + q[1] * a.u[1] + q[2] * a.u[2] > 0.99972).map(q => [q[0] * (RE + q[3] * EXAG), q[1] * (RE + q[3] * EXAG), q[2] * (RE + q[3] * EXAG)]) + [a.P]
+    pts: get(trails, a.p.id, []).filter(q => q[0] * a.u[0] + q[1] * a.u[1] + q[2] * a.u[2] > 0.99995).map(q => [q[0] * (RE + q[3] * EXAG), q[1] * (RE + q[3] * EXAG), q[2] * (RE + q[3] * EXAG)]) + [a.P]
   }).filter(t => len(t.pts) > 1)
   let r3 = trailP.map(p => {
     n: len(p.pts),
@@ -1350,7 +1350,7 @@ face "sky 3d" {
             if selP == null {
               Box { onTap: { tilt = tilt < 25 ? 45 : tilt < 60 ? 80 : 15; if dist > 2000 { dist = 600 } }; SideBtn { icon: tilt < 25 ? "◣" : tilt < 60 ? "◢" : "▼"; cap: "tilt" } }
             }
-            Box { onTap: { lookLat = null; lookLon = null; follow = false; dist = 4500; tilt = 32; yaw = 0 }; SideBtn { icon: "⌂"; cap: "home" } }
+            Box { onTap: { lookLat = null; lookLon = null; follow = false; sel = null; dist = 600; tilt = 32; yaw = 0 }; SideBtn { icon: "⌂"; cap: "home" } }
             if selP == null {
               Box { onTap: { follow = false; dist = 22000 }; SideBtn { icon: "◯"; cap: "globe"; on: dist > 7000 } }
             }
