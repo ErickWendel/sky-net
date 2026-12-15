@@ -553,11 +553,21 @@ face "sky.net" {
     # saved planes (pool.txt), so the area around it shows it and it can be followed even if adsb.lol has not got it.
     for f in "$tmp"/*.json; do jq -c '.ac[]?' "$f" 2>/dev/null; done | jq -rs --argjson now "$(date +%s)" '[.[] | select(.lat != null and .lon != null)] | sort_by(.seen_pos // 99) | .[0] | select(. != null)
       | [.hex, ((.flight // "") | gsub(" "; "")), (.t // ""), (.r // ""), .lat, .lon, ((.alt_baro | numbers) // .alt_geom // 0), (.gs // 0), (.track // .true_heading // 0), (.baro_rate // .geom_rate // 0), (.track_rate // 0), ($now - (.seen_pos // 0) | floor), (.squawk // ""), (if .alt_baro == "ground" then "g" else "" end)] | map(tostring) | join("|")' > "$tmp/one" 2>/dev/null
-    [ -s "$tmp/one" ] || say "none|$q|||$tag|"
+    # Not sending now, but a search found it on the ground in the last 12 hours (ground.txt): parked planes often go
+    # quiet, so it is waited for where it was last seen.
+    if [ ! -s "$tmp/one" ]; then
+      gl=$(awk -F'|' -v now="$(date +%s)" -v a="$q" -v b="$qq" -v c="$icao" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == a || toupper($2) == b || (c != "" && toupper($2) == c) || toupper($4) == a || r == b || toupper($1) == b) && $9 >= now - 43200 { l = $0 } END { if (l != "") print l }' "$d/ground.txt" 2>/dev/null)
+      [ -n "$gl" ] || say "none|$q|||$tag|"
+      IFS='|' read -r h c t rg la lo trk at _ <<< "$gl"
+      say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t|$h|$trk|$c"
+    fi
     # On the ground (before take-off or after landing): not drawn, so not followed; says at which airport it is.
     if grep -q '|g$' "$tmp/one"; then
       IFS='|' read -r h c t rg la lo _ _ trk _ <<< "$(cat "$tmp/one")"
       at=$(awk -v a="$la" -v o="$lo" '{ y = $1 - a; x = ($2 - o) * cos(a * 0.01745); k = x * x + y * y; if (b == "" || k < bk) { bk = k; b = $3 } } END { if (bk < 0.05) print b }' "$d/airports.txt" 2>/dev/null)
+      # Kept in ground.txt (the last 12 hours, one line a plane), so the suggestions list it too: hex|call|type|reg|lat|lon|track|airport|seen.
+      g=$d/ground.txt; gn=$(date +%s)
+      { awk -F'|' -v h="$h" -v old=$((gn - 43200)) '$1 != h && $9 > old' "$g" 2>/dev/null; echo "$h|${c:-$q}|$t|$rg|$la|$lo|$trk|$at|$gn"; } | tail -300 > "$g.t" && mv "$g.t" "$g"
       say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t|$h|$trk|$c"
     fi
     cut -d'|' -f1-13 "$tmp/one" > "$tmp/raw"
@@ -598,11 +608,16 @@ face "sky.net" {
         q2 = ""; if (match(q, /^[A-Z0-9][A-Z0-9][0-9]/) && (substr(q, 1, 2) in icao)) q2 = icao[substr(q, 1, 2)] substr(q, 3) }
       FILENAME == ARGV[1] { org[$1] = $4; dst[$1] = $7; next }
       { c = toupper($2); r = toupper($4); rr = r; gsub("-", "", rr); qq = q; gsub("-", "", qq) }
+      # Planes a search found on the ground (ground.txt, the last 12 hours), unless seen flying since: marked with their airport.
+      index(FILENAME, "ground.txt") {
+        if (!($1 in seen) && $9 >= now - 43200 && ((c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)))) { seen[$1] = 1; print 0 "\t" 0 "\t" $2 "|" $4 "|" $3 "|||" $1 "|" ($8 == "" ? "?" : $8) }
+        next
+      }
       $1 in seen || $12 < now - 2700 { next }
       (c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)) {
         seen[$1] = 1; o = $16; t = $15; if (t == "" && c in dst) { o = org[c]; t = dst[c] }
         print (t == "" ? 1 : 0) "\t" length(c) "\t" $2 "|" $4 "|" $3 "|" o "|" t "|" $1
-      }' "$d/routes.tsv" "$d/pool.txt" "$d"/world/c/*.txt 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
+      }' "$d/routes.tsv" "$d/pool.txt" "$d"/world/c/*.txt "$d/ground.txt" 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
     echo end
   """
   state findT = ""
@@ -1551,11 +1566,11 @@ face "sky.net" {
                   align: center
                   padding: [10, 9]
                   onTap: { findQ = upper(s[0] != "" ? s[0] : s[1]); findT = findQ; findN = findN + 1; findGo = false; sugOn = false }
-                  Text { text: "✈"; font: mono; style: small; color: accent }
+                  Text { text: (s[6] ?? "") != "" ? "🛫" : "✈"; font: mono; style: small; color: (s[6] ?? "") != "" ? magenta : accent }
                   Text { text: s[0] != "" ? s[0] : s[1]; font: mono; style: body; color: foreground; maxLines: 1 }
                   Text { text: s[0] != "" && s[1] != "" ? s[1] : ""; font: mono; style: small; color: muted; maxLines: 1 }
                   Spacer { weight: 1 }
-                  Text { text: s[4] != "" ? (s[3] != "" ? "${s[3]} → ${s[4]}" : "→ ${s[4]}") : s[2]; font: mono; style: small; color: muted; maxLines: 1 }
+                  Text { text: (s[6] ?? "") != "" ? "on the ground" + (s[6] != "?" ? " at ${s[6]}" : "") : s[4] != "" ? (s[3] != "" ? "${s[3]} → ${s[4]}" : "→ ${s[4]}") : s[2]; font: mono; style: small; color: (s[6] ?? "") != "" ? magenta : muted; maxLines: 1 }
                 }
               }
             }
