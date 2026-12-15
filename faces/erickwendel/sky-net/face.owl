@@ -67,6 +67,8 @@ face "sky.net" {
   // launcher draws natively from any camera (as the globe itself always was), so a move recomputes nothing but
   // the camera, a few labels and the edge. Only what is fetched and read waits for the finger to lift (hold).
   state inG = false
+  // This gesture had two fingers: the one left after a pinch neither drags nor flicks (that stopped following on a zoom).
+  state two = false
   state vel = [0, 0]
   state glide = null
   // Two fingers do one thing per gesture, whichever shows first: zoom (spread), turn (twist) or tilt (both up or
@@ -111,14 +113,15 @@ face "sky.net" {
   // session is gone (sky-blackbox saw 144 at 16:50 on 2026-12-15, then kills at 37). A script starts once Linux
   // has fewer than 26 processes. The launcher runs widget commands in only 3 shells, so one waiting there holds up
   // the rest (a found plane's area fetch queued behind waiting ones): those wait at most ~5 s, then go ahead.
-  // Background jobs (setsid: area and world fetch, tile prep) set _gmax=60 _gskip=1: up to ~45 s, then skip the
+  // The area fetch (setsid) waits ~2 s, then shows the saved planes: it is what the user waits on. The world fetch
+  // and tile prep set _gmax=60 _gskip=1: up to ~45 s, then skip the
   // run (they are asked again). room N, for loops inside scripts, waits for fewer than N. It also keeps the flight
   // recorder (~/.local/bin/sky-blackbox, if there) running. Builtins only: no forks.
   let GATE = """
     _gd=~/.cache/sky3d/guard; [ -d $_gd ] || mkdir -p $_gd
     _bp=; read -r _bp 2>/dev/null < $_gd/box.pid; _bc=; [ -n "$_bp" ] && read -r _bc 2>/dev/null < /proc/$_bp/comm
     [ "$_bc" = sky-blackbox ] || { [ -x ~/.local/bin/sky-blackbox ] && ~/.local/bin/sky-blackbox start; }
-    room() { local n w=0 p; while [ $w -lt 60 ]; do n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; [ $n -lt ${1:-26} ] && return 0; w=$((w + 1)); read -t 0.4 <> ~/.cache/sky3d/guard/.tick 2>/dev/null || sleep 0.4; done; }; export -f room
+    room() { local n w=0 p; while [ $w -lt 60 ]; do n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; [ $n -lt ${1:-26} ] && return 0; w=$((w + 1)); if [ -p ~/.cache/sky3d/guard/.tick ]; then read -t 0.4 <> ~/.cache/sky3d/guard/.tick; else sleep 0.4; fi; done; }; export -f room
     _gw=0
     while :; do
       _gn=0; for _gp in /proc/[0-9]*; do _gn=$((_gn + 1)); done
@@ -154,13 +157,13 @@ face "sky.net" {
     function adf(b, t) { b = (b - t + 540) % 360 - 180; return b < 0 ? -b : b }
     function gd(a1, o1, a2, o2,  c) { c = sin(a1) * sin(a2) + cos(a1) * cos(a2) * cos(o2 - o1); if (c > 1) c = 1; if (c < -1) c = -1; return atan2(sqrt(1 - c * c), c) }
     { if (NF < 13) next
-      la1 = $5 * P; lo1 = $6 * P; dl = ""; dn = ""; dc = ""; oc = ""; g = 0
+      la1 = $5 * P; lo1 = $6 * P; dl = ""; dn = ""; dc = ""; oc = ""; ola = ""; olo = ""; g = 0
       # The leg it is on: one it is heading toward the end of, the least out of the way between its two airports.
       if ($2 in R) { nq = split(R[$2], q, "|"); lb = 1e9
         for (k = 2; k + 5 <= nq; k += 3) { ta = q[k + 3] * P; tn = q[k + 4] * P
           if (adf(brg(la1, lo1, ta, tn), $9) >= 75) continue
           s = gd(q[k] * P, q[k + 1] * P, la1, lo1) + gd(la1, lo1, ta, tn) - gd(q[k] * P, q[k + 1] * P, ta, tn)
-          if (s < lb) { lb = s; dl = q[k + 3]; dn = q[k + 4]; dc = q[k + 5]; oc = q[k + 2] } } }
+          if (s < lb) { lb = s; dl = q[k + 3]; dn = q[k + 4]; dc = q[k + 5]; oc = q[k + 2]; ola = q[k]; olo = q[k + 1] } } }
       if (dl == "") {
         # No known route: the likeliest airport ahead (a guess, so the plane still flies somewhere and lands).
         alt = $7 + 0; vs = $10 + 0; low = alt < 15000 && vs < -200; minD = alt * 0.004; if (minD < 15) minD = 15; if (vs > 500 && minD < 250) minD = 250; if (alt > 25000 && vs > -500 && minD < 400) minD = 400
@@ -176,7 +179,7 @@ face "sky.net" {
       ax = cos(la1) * sin(lo1); ay = sin(la1); az = cos(la1) * cos(lo1); bx = ""; by = ""; bz = ""; om = 0
       if (dl != "") { a2 = dl * P; o2 = dn * P; bx = cos(a2) * sin(o2); by = sin(a2); bz = cos(a2) * cos(o2)
         c = ax * bx + ay * by + az * bz; if (c > 1) c = 1; if (c < -1) c = -1; om = atan2(sqrt(1 - c * c), c) }
-      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%.6f|%.6f|%.6f|%s|%s|%s|%.7f\n", $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, dl, dn, dc, oc, $13, g, ax, ay, az, (bx == "" ? "" : sprintf("%.6f", bx)), (by == "" ? "" : sprintf("%.6f", by)), (bz == "" ? "" : sprintf("%.6f", bz)), om }
+      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%.6f|%.6f|%.6f|%s|%s|%s|%.7f|%s|%s\n", $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, dl, dn, dc, oc, $13, g, ax, ay, az, (bx == "" ? "" : sprintf("%.6f", bx)), (by == "" ? "" : sprintf("%.6f", by)), (bz == "" ? "" : sprintf("%.6f", bz)), om, ola, olo }
   """
   let ACS = """
     cla=$1; clo=$2; hs=$3; force=$4; [ -n "$force" ] || force=0; rad=$5; [ -n "$rad" ] || rad=120; JOIN=$6
@@ -191,7 +194,7 @@ face "sky.net" {
     # ones when they come.
     emit() { { echo "@|area|$cla|$clo|$hs"; cat "$1"; } > "$d/live.$$" && [ "$(cat "$d/live-want")" = "$key" ] && mv "$d/live.$$" "$d/live.txt"; rm -f "$d/live.$$"; }
     # Planes saved by an older version (without the precomputed fields): joined again, in place, before use.
-    fix() { [ -s "$1" ] && [ "$(head -1 "$1" | awk -F'|' '{ print NF }')" -lt 25 ] && { cut -d'|' -f1-12,17 "$1" > "$1.raw"; awk "$JOIN" "$rt" "$ap" "$1.raw" > "$1.new" && touch -r "$1" "$1.new" && mv "$1.new" "$1"; rm -f "$1.raw"; }; return 0; }
+    fix() { [ -s "$1" ] && [ "$(head -1 "$1" | awk -F'|' '{ print NF }')" -lt 27 ] && { cut -d'|' -f1-12,17 "$1" > "$1.raw"; awk "$JOIN" "$rt" "$ap" "$1.raw" > "$1.new" && touch -r "$1" "$1.new" && mv "$1.new" "$1"; rm -f "$1.raw"; }; return 0; }
     ttl=60; [ "$hs" != 0 ] && ttl=900
     now=$(date +%s); t1=$now
     # One pool of every plane fetched in the last 30 minutes, whatever area it was fetched for. A move first
@@ -500,7 +503,7 @@ face "sky.net" {
   // would stand still where 20 minutes of flying left them, so under 1500 km they come live from adsb.lol instead.
   let stale = optOn && clk - max(wT, wR) > 1200
   // Also apart from the widget: it puts the area's saved planes in live.txt at once, then the fresh ones.
-  source acsKick = cmd(lat == null || !(useStd || qD < 400 || (stale && qD < 1500)) ? "true" : "setsid bash -c ${sh("_gmax=60;_gskip=1;" + GATE + RLOOK + ACS)} sky3d ${sh(fixed(fLat, 1))} ${sh(fixed(fLon, 1))} ${sh(hs)} ${sh(int(forceAt))} ${sh(qD < 400 ? 120 : 250)} ${sh(JOIN)} < /dev/null > /dev/null 2>&1 &") every 60s timeout 10s
+  source acsKick = cmd(lat == null || !(useStd || qD < 400 || (stale && qD < 1500)) ? "true" : "setsid bash -c ${sh("_gmax=3;" + GATE + RLOOK + ACS)} sky3d ${sh(fixed(fLat, 1))} ${sh(fixed(fLon, 1))} ${sh(hs)} ${sh(int(forceAt))} ${sh(qD < 400 ? 120 : 250)} ${sh(JOIN)} < /dev/null > /dev/null 2>&1 &") every 60s timeout 10s
   source acs = file("~/.cache/sky3d/live.txt")
   let acsHead = split(first(lines(acs ?? "")) ?? "", "|")
   // The live planes count for anywhere within about 150 km of the area they were fetched for (they cover
@@ -526,7 +529,9 @@ face "sky.net" {
     dest: f[14], orig: f[15], squawk: f[16], guess: f[17] == "1",
     A: [num(f[18], 0), num(f[19], 0), num(f[20], 0)],
     B: f[21] == "" ? null : [num(f[21], 0), num(f[22], 0), num(f[23], 0)],
-    om: num(f[24], 0)
+    om: num(f[24], 0),
+    // Where it took off (fields 26-27, known with its route): the dashed line behind it starts there.
+    O: len(f) > 26 && f[25] != "" ? [cos(rad(num(f[25], 0))) * sin(rad(num(f[26], 0))), sin(rad(num(f[25], 0))), cos(rad(num(f[25], 0))) * cos(rad(num(f[26], 0)))] : null
   })
   // While another area's planes load (a move, a zoom), the ones on screen stay instead of vanishing.
   // Bubbles no longer empty it: coming back down from them (a tap on a bubble, zooming in), the last planes stay
@@ -1475,6 +1480,27 @@ face "sky.net" {
         }
       }
       let sa = airM.find(a => a.p.id == sel)
+      // The selected or followed plane's way, on the ground along great circles: yellow ahead to where it lands,
+      // dashed behind from where it took off, so the map can be moved around and the flight read on it. Points
+      // behind the Earth are left out. Dashes are about 15 km long, segments ahead about 40 km.
+      let rB = sa == null ? null : get(sa.p, "B", null)
+      let rO = sa == null ? null : get(sa.p, "O", null)
+      let w1 = rB == null ? 0 : acos(clamp(dot(sa.u, rB), -1, 1))
+      let w2 = rO == null ? 0 : acos(clamp(dot(sa.u, rO), -1, 1))
+      let n1 = clamp(round(w1 * RE / 40), 4, 120)
+      let n2 = clamp(round(w2 * RE / 15), 4, 240) * 2
+      let ahead = w1 < 0.0005 ? [] : range(n1 + 1).map(i => range(3).map(c => (sin((1 - i / n1) * w1) * sa.u[c] + sin(i / n1 * w1) * rB[c]) / sin(w1) * RE)).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
+      let behind = w2 < 0.0005 ? [] : range(n2 + 1).map(i => range(3).map(c => (sin((1 - i / n2) * w2) * rO[c] + sin(i / n2 * w2) * sa.u[c]) / sin(w2) * RE)).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
+      for i in range(max(len(behind) - 1, 0)) {
+        if i % 2 == 0 && behind[i] != null && behind[i + 1] != null {
+          line(behind[i].x, behind[i].y, behind[i + 1].x, behind[i + 1].y, stroke: alpha(yellow, 0.8), width: 2, cap: round)
+        }
+      }
+      for i in range(max(len(ahead) - 1, 0)) {
+        if ahead[i] != null && ahead[i + 1] != null {
+          line(ahead[i].x, ahead[i].y, ahead[i + 1].x, ahead[i + 1].y, stroke: yellow, width: 3, cap: round)
+        }
+      }
       let sq = sa != null && dot(sa.u, eye) * RE > RE2 ? project([sa.P[0] + sa.V[0] * fe, sa.P[1] + sa.V[1] * fe, sa.P[2] + sa.V[2] * fe], cam, W, H) : null
       if sq != null {
         if !focus { circle(sq.x, sq.y, 22, stroke: accent, width: 2) }
@@ -1525,7 +1551,7 @@ face "sky.net" {
             if (m == "turn" || m == "both") && (!headUp || !fG || abs(t) > 15) { yaw = yaw - twc; if fG { headUp = false } }
             if m == "tilt" { tilt = clamp(tilt - mdy * 0.3, 8, 89) }
             moved = true
-          } else if len(touches) == 1 && len(fingers) == 1 && touches[0].id == fingers[0].id {
+          } else if !two && len(touches) == 1 && len(fingers) == 1 && touches[0].id == fingers[0].id {
             let dx = touches[0].x - fingers[0].x
             let dy = touches[0].y - fingers[0].y
             // How fast the finger moves, smoothed over the last few moves: a hard flick glides far, a slow
@@ -1540,16 +1566,17 @@ face "sky.net" {
               lookLon = ((tLon + (-dx * cos(rad(yaw)) + dy * sin(rad(yaw))) * k / (111.32 * max(cos(rad(tLat)), 0.1))) + 540) % 360 - 180
             }
           }
-          if len(touches) > 1 { moved = true }
+          if len(touches) > 1 { moved = true; two = true }
           if len(touches) == 0 && len(fingers) == 1 && !moved { tapAt = {x: fingers[0].x, y: fingers[0].y} }
           if len(touches) == 0 {
-            if moved && len(fingers) == 1 && abs(vel[0]) + abs(vel[1]) > 5 {
+            if moved && !two && len(fingers) == 1 && abs(vel[0]) + abs(vel[1]) > 5 {
               glide = [clamp(vel[0] * 60, -5000, 5000), clamp(vel[1] * 60, -5000, 5000)]
             } else {
               commitN = commitN + 1
             }
             moved = false
           }
+          if len(touches) == 0 { two = false }
           fingers = touches
         }
       }

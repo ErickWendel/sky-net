@@ -19,7 +19,7 @@ It draws only while its page is on screen and runs nothing in the background. Do
 - From far off, each region shows as a bubble with its number of planes; tap one to fly there.
 - Tap the 🔒 button at the bottom to drag, flick, pinch to zoom, twist to turn and move two fingers up or down to tilt. Tap it again to give swipes back to the home screen.
 - 🔍 finds a flight by its number (AC123 or ACA123), call sign or registration, in the planes already on the phone first and online only when it isn't there. Suggestions show as you type, and with nothing typed your recent searches are listed; tap one, and the globe flies to that plane and follows it. A followed plane is still followed after the launcher restarts.
-- While following, "heading up" turns the view so the plane flies up the screen, two fingers zoom and turn at once, and zoomed out only the followed plane is drawn.
+- A selected or followed plane shows its way on the map: a yellow line ahead to where it lands, a dashed one behind from where it took off. While following, "heading up" turns the view so the plane flies up the screen, two fingers zoom and turn at once (a pinch never stops following), and zoomed out only the followed plane is drawn.
 - The buttons on the side zoom, tilt, jump to your location (with its saved planes, offline too) and show the whole globe; ⚙ picks the city and the data source.
 
 ## Data and credits
