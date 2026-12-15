@@ -1554,8 +1554,8 @@ face "sky.net" {
       let w2 = rO == null ? 0 : acos(clamp(dot(pu, rO), -1, 1))
       let n1 = clamp(round(w1 * RE / 40), 4, 120)
       let n2 = clamp(round(w2 * RE / 15), 4, 240) * 2
-      let ahead = w1 < 0.0005 ? [] : range(n1 + 1).map(i => range(3).map(c => (sin((1 - i / n1) * w1) * pu[c] + sin(i / n1 * w1) * rB[c]) / sin(w1) * (RE + (pr - RE) * clamp((1 - i / n1) * w1 * RE / 250, 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
-      let behind = w2 < 0.0005 ? [] : range(n2 + 1).map(i => range(3).map(c => (sin((1 - i / n2) * w2) * rO[c] + sin(i / n2 * w2) * pu[c]) / sin(w2) * (RE + (pr - RE) * clamp(i / n2 * w2 * RE / 250, 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
+      let ahead = w1 < 0.0005 ? [] : range(n1 + 1).map(i => range(3).map(c => (sin((1 - i / n1) * w1) * pu[c] + sin(i / n1 * w1) * rB[c]) / sin(w1) * (RE + (pr - RE) * clamp((1 - i / n1) * w1 * RE / min(250, w1 * RE), 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null).map(q => q != null && q.depth > dist * 0.08 ? q : null)
+      let behind = w2 < 0.0005 ? [] : range(n2 + 1).map(i => range(3).map(c => (sin((1 - i / n2) * w2) * rO[c] + sin(i / n2 * w2) * pu[c]) / sin(w2) * (RE + (pr - RE) * clamp(i / n2 * w2 * RE / min(250, w2 * RE), 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null).map(q => q != null && q.depth > dist * 0.08 ? q : null)
       for i in range(max(len(behind) - 1, 0)) {
         if i % 2 == 0 && behind[i] != null && behind[i + 1] != null {
           line(behind[i].x, behind[i].y, behind[i + 1].x, behind[i + 1].y, stroke: alpha("#ffd400", 0.75), width: 2, cap: round)
