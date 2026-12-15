@@ -521,7 +521,7 @@ face "sky.net" {
     # Each search and its answer go in find.log (the last 200), to see what a search on the phone did.
     log() { { echo "$(date +%T) $mode $1 -> $2"; } >> "$d/find.log"; tail -200 "$d/find.log" > "$d/find.log.t" 2>/dev/null && mv "$d/find.log.t" "$d/find.log"; }
     t0=$(date +%s)
-    qq=$(printf %s "$q" | tr -d -); [ -n "$qq" ] || say "none|$q||$tag|"
+    qq=$(printf %s "$q" | tr -d -); [ -n "$qq" ] || say "none|$q|||$tag|"
     # Only a plane seen in the last 20 minutes (5 when it was low, near landing), the newest copy: an older one has often landed since, and would
     # never show up on the map to be followed (it used to find ACA174 an hour after it landed). A registration matches with or without its dash.
     look() { awk -F'|' -v q="$1" -v now="$(date +%s)" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == q || toupper($4) == q || r == q || toupper($1) == q) && ($12 > now - 1200 && ($7 + 0 > 10000 || $12 > now - 300)) && $12 > bt { bt = $12; b = $1 "|" $5 "|" $6 "|" $2 "|" $4 "|" $3 "|" $16 "|" $15 } END { if (b != "") print b }' "$d/pool.txt" "$d"/world/c/*.txt 2>/dev/null; }
@@ -548,17 +548,17 @@ face "sky.net" {
     ( j=0; for k in $(for c in $cnames; do echo "callsign/$c"; done; for c in $rnames; do echo "registration/$c"; done); do [ $j -gt 0 ] && sleep 1.1; ask "b$j" "https://opendata.adsb.fi/api/v2/$k"; j=$((j + 1)); done ) &
     wait
     # Offline: no server answered at all.
-    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || say "none|$q||$tag|off"
+    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || say "none|$q|||$tag|off"
     # The freshest position among the answers, as the line the area download makes; then its route, and into the
     # saved planes (pool.txt), so the area around it shows it and it can be followed even if adsb.lol has not got it.
     for f in "$tmp"/*.json; do jq -c '.ac[]?' "$f" 2>/dev/null; done | jq -rs --argjson now "$(date +%s)" '[.[] | select(.lat != null and .lon != null)] | sort_by(.seen_pos // 99) | .[0] | select(. != null)
       | [.hex, ((.flight // "") | gsub(" "; "")), (.t // ""), (.r // ""), .lat, .lon, ((.alt_baro | numbers) // .alt_geom // 0), (.gs // 0), (.track // .true_heading // 0), (.baro_rate // .geom_rate // 0), (.track_rate // 0), ($now - (.seen_pos // 0) | floor), (.squawk // ""), (if .alt_baro == "ground" then "g" else "" end)] | map(tostring) | join("|")' > "$tmp/one" 2>/dev/null
-    [ -s "$tmp/one" ] || say "none|$q||$tag|"
+    [ -s "$tmp/one" ] || say "none|$q|||$tag|"
     # On the ground (before take-off or after landing): not drawn, so not followed; says at which airport it is.
     if grep -q '|g$' "$tmp/one"; then
       IFS='|' read -r h c t rg la lo _ <<< "$(cat "$tmp/one")"
       at=$(awk -v a="$la" -v o="$lo" '{ y = $1 - a; x = ($2 - o) * cos(a * 0.01745); k = x * x + y * y; if (b == "" || k < bk) { bk = k; b = $3 } } END { if (bk < 0.05) print b }' "$d/airports.txt" 2>/dev/null)
-      say "none|$q||$tag|ground|$rg|$t|$at|"
+      say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t"
     fi
     cut -d'|' -f1-13 "$tmp/one" > "$tmp/raw"
     cs=$(cut -d'|' -f2 "$tmp/raw"); rt=$d/routes.tsv; ap=$d/airports.txt; touch "$rt" "$ap"
@@ -576,6 +576,11 @@ face "sky.net" {
   state findQ = ""
   state findN = 0
   state findGo = false
+  // A plane found on the ground (waitQ, at airport waitAp, since waitAt): searched again every minute, and
+  // followed as soon as it is flying. Given up after 3 hours.
+  state waitQ = "" persist
+  state waitAp = "" persist
+  state waitAt = 0 persist
   source findR = cmd(findQ == "" ? "true" : "bash -c ${sh(FIND)} sky3d ${sh(findQ)} ${sh(findN)} find ${sh(JOIN)} ${sh(AIRL)}") timeout 40s
   let findF = split(trim(findR ?? ""), "|")
   // The search asked last is still running: its answer ends with the findN it was asked with.
@@ -623,6 +628,29 @@ face "sky.net" {
       forceAt = clk
       findGo = true
       searchOpen = false
+      waitQ = ""
+    }
+    if findQ != "" && !findBusy && findF[0] == "none" {
+      if (findF[5] ?? "") == "ground" {
+        if waitQ != findQ {
+          waitAt = clk
+          sel = null
+          follow = false
+          lookLat = clamp(num(findF[2], 0), -85, 85)
+          lookLon = num(findF[3], 0)
+          dist = 300
+        }
+        waitQ = findQ
+        waitAp = findF[7] ?? ""
+        searchOpen = false
+      } else if waitQ != findQ {
+        waitQ = ""
+      }
+    }
+  }
+  every 60s {
+    if waitQ != "" && !findBusy && !searchOpen {
+      if clk - waitAt > 10800 { waitQ = "" } else { findQ = waitQ; findN = findN + 1 }
     }
   }
   on selP { if findGo && value != null { follow = true; if dist > 300 { dist = 300 }; findGo = false } }
@@ -1549,7 +1577,7 @@ face "sky.net" {
               }
             }
           } else if peekDone {
-            Text { text: peekF[5] == "off" ? "not in the saved planes · offline, so not looked up online" : peekF[5] == "ground" ? "${trim(findT)} (${peekF[6] ?? ""}) is on the ground" + ((peekF[7] ?? "") != "" ? " at ${peekF[7]}" : "") + " now · search again once it takes off" : "not in the saved planes, and not found online"; style: small; font: mono; color: yellow }
+            Text { text: peekF[5] == "off" ? "not in the saved planes · offline, so not looked up online" : peekF[5] == "ground" ? "${trim(findT)} (${peekF[6] ?? ""}) is on the ground" + ((peekF[7] ?? "") != "" ? " at ${peekF[7]}" : "") + " now · tap to follow it once it takes off" : "not in the saved planes, and not found online"; style: small; font: mono; color: yellow; onTap: { if peekF[5] == "ground" { findQ = upper(trim(findT)); findT = findQ; findN = findN + 1; findGo = false; sugOn = false } } }
           }
           if findQ != "" && !sugOn {
             Row {
@@ -1557,7 +1585,7 @@ face "sky.net" {
               align: center
               if findBusy { Spinner { s: 14 } }
               Text {
-                text: findBusy ? "looking for ${findQ}… (saved planes, then online: adsb.lol and adsb.fi)" : findF[0] != "none" ? "found ${findF[3] ?? findQ}" + ((findF[5] ?? "") == "net" ? " online" : "") : (findF[5] ?? "") == "off" ? "${findQ} isn't in the saved planes, and you're offline" : (findF[5] ?? "") == "ground" ? "${findQ} (${findF[6] ?? ""}) is on the ground" + ((findF[7] ?? "") != "" ? " at ${findF[7]}" : "") + " now · try again once it takes off" : "${findQ} isn't flying now, or isn't sending its position"
+                text: findBusy ? "looking for ${findQ}… (saved planes, then online: adsb.lol and adsb.fi)" : findF[0] != "none" ? "found ${findF[3] ?? findQ}" + ((findF[5] ?? "") == "net" ? " online" : "") : (findF[5] ?? "") == "off" ? "${findQ} isn't in the saved planes, and you're offline" : (findF[5] ?? "") == "ground" ? "${findQ} (${findF[6] ?? ""}) is on the ground" + ((findF[7] ?? "") != "" ? " at ${findF[7]}" : "") + " now · following it once it takes off" : "${findQ} isn't flying now, or isn't sending its position"
                 style: small
                 font: mono
                 weight: 1
@@ -1658,6 +1686,18 @@ face "sky.net" {
           Spinner { s: 14 }
           Text { text: "flying to ${findF[3] != null && findF[3] != "" ? findF[3] : findQ}, waiting for its position…"; style: small; font: mono; color: muted; weight: 1 }
           Text { text: "✕"; color: accent; padding: [6, 2]; onTap: { findGo = false; sel = null; follow = false } }
+        }
+      }
+      if waitQ != "" && selP == null && !searchOpen {
+        Row {
+          gap: 8
+          align: center
+          padding: [8, 6]
+          background: alpha(background, 0.85)
+          radius: 2 * corners
+          Text { text: "🛫"; style: small }
+          Text { text: "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · it will be followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
         }
       }
       if selP != null {
