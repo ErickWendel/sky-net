@@ -513,8 +513,8 @@ face "sky.net" {
   // In focus only the followed plane is drawn: its close-up area is all that is loaded, however far out the view.
   let qD0 = hold != null ? hold.d : dist
   let qD = follow && focusOn && sel != null ? min(qD0, 300) : qD0
-  let qLat = follow && sel != null && anchor != null ? anchor.la : hold != null ? hold.la : lookLat
-  let qLon = follow && sel != null && anchor != null ? anchor.lo : hold != null ? hold.lo : lookLon
+  let qLat = follow && sel != null && anchor != null && anchor.id == sel ? anchor.la : hold != null ? hold.la : lookLat
+  let qLon = follow && sel != null && anchor != null && anchor.id == sel ? anchor.lo : hold != null ? hold.lo : lookLon
   let farF = qD >= 1500
   // Half the box's height in degrees, zoomed out; 0 up close.
   let hs = !farF ? 0 : qD < 3000 ? 12 : qD < 7000 ? 20 : 30
@@ -1307,7 +1307,7 @@ face "sky.net" {
     let ob = onboard == null ? null : planes.find(q => q.id == onboard.id)
     if onboard != null && (clk - onboard.at > 72000 || (ob != null && ob.kt < 60 && ob.altFt < 1500)) { onboard = null }
     if fG && !pan && abs(selP.la - (lookLat ?? 0)) + abs(((selP.lo - (lookLon ?? 0)) + 540) % 360 - 180) > 0.4 { lookLat = selP.la; lookLon = selP.lo }
-    if fG && (anchor == null || abs(selP.la - anchor.la) + abs(((selP.lo - anchor.lo) + 540) % 360 - 180) > 0.4) { anchor = {la: selP.la, lo: selP.lo} }
+    if fG && (anchor == null || anchor.id != selP.id || abs(selP.la - anchor.la) + abs(((selP.lo - anchor.lo) + 540) % 360 - 180) > 0.4) { anchor = {la: selP.la, lo: selP.lo, id: selP.id} }
   }
   on raw {
     let fresh = value.filter(a => get(born, a.hex, null) == null)
@@ -2118,7 +2118,7 @@ face "sky.net" {
           }
         }
         if cEta > 0 {
-          Text { text: "lands ≈ ${fmtTime(cEta, "HH:mm")} your time · in ${fmtDuration(round((cEta - clk) / 60) * 60)} · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2 }
+          Text { text: "lands ≈ ${fmtTime(cEta, "HH:mm")} your time · in ${cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m" : "${max(round((cEta - clk) / 60), 1)} min"} ·${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2 }
         }
         if p.guess && p.dest != "" && fr != null {
           Text { text: "the route listed for this flight, but the plane is not heading there: flown to ${p.dest}, the likeliest airport ahead"; style: small; font: mono; color: yellow; maxLines: 2 }
