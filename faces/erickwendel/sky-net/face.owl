@@ -59,6 +59,17 @@ face "sky.net" {
   state tilt = 32          // degrees above the horizon, once close
   state yaw = 0            // 0 looks north
   state headUp = false persist   // following: the view turns so the plane flies up the screen
+  state focusOn = false persist  // following: only the followed plane is drawn (no other planes, trails, bubbles or rings)
+  // The flight the user is on ({id, call, at}): ◎ location goes to it and follows it, at its estimated position, so it
+  // works offline in the air, where the phone gets no location fix. Ends when it lands, or after 20 hours.
+  state onboard = null persist
+  // Following, the map moved by hand: the view stays where it was put (the plane stays followed and its card open)
+  // until "⌖ plane" brings it back. anchor: the followed plane's spot, where planes are loaded while following,
+  // so moving far along its route loads nothing new.
+  state pan = false
+  state anchor = null
+  // Following: the card put away by the side button "details", the plane still followed.
+  state cardOff = false
   state sel = null
   state follow = false
   state fingers = []
@@ -142,7 +153,10 @@ face "sky.net" {
   // Empty when unknown. Kept in routes2.tsv as call|lat|lon|code|lat|lon|code[|…] (the old routes.tsv held only adsbdb's).
   let RLOOK = """
     rlook() {
-      local r; r=$(curl -sf -m 8 "https://vrs-standing-data.adsb.lol/routes/${1:0:2}/$1.json" | jq -r '[._airports[]? | (.lat | tostring), (.lon | tostring), (if (.iata // "") != "" then .iata else .icao end)] | select(length >= 6) | join("|")' 2>/dev/null)
+      local r j; j=$(curl -sf -m 8 "https://vrs-standing-data.adsb.lol/routes/${1:0:2}/$1.json")
+      # The airports' cities and names, for the plane card (offline too): code|city|name, each code once.
+      printf '%s' "$j" | jq -r '._airports[]? | [(if (.iata // "") != "" then .iata else .icao end), (.location // ""), (.name // "")] | join("|")' 2>/dev/null | while IFS= read -r a; do grep -q "^${a%%|*}|" "$HOME/.cache/sky3d/apnames.tsv" 2>/dev/null || printf '%s\n' "$a" >> "$HOME/.cache/sky3d/apnames.tsv"; done
+      r=$(printf '%s' "$j" | jq -r '[._airports[]? | (.lat | tostring), (.lon | tostring), (if (.iata // "") != "" then .iata else .icao end)] | select(length >= 6) | join("|")' 2>/dev/null)
       [ -n "$r" ] || r=$(curl -sf -m 8 "https://api.adsbdb.com/v0/callsign/$1" | jq -r '.response.flightroute | select(. != null) | [.origin.latitude, .origin.longitude, (.origin.iata_code // .origin.icao_code), .destination.latitude, .destination.longitude, (.destination.iata_code // .destination.icao_code)] | map(tostring) | join("|")' 2>/dev/null)
       printf '%s\n' "$r"
     }
@@ -186,6 +200,8 @@ face "sky.net" {
     d=$HOME/.cache/sky3d; mkdir -p "$d"
     st() { echo "$(date +%s)|$1|$2" > "$d/status.txt"; }
     key="$cla $clo $hs"; echo "$key" > "$d/live-want"
+    # Still the area the widget wants? A move starts a new fetch, and the old one stops at its next step.
+    wanted() { local w; read -r w 2>/dev/null < "$d/live-want"; [ "$w" = "$key" ]; }
     out=$d/ac-$cla-$clo-$hs-$rad.txt; rt=$d/routes2.tsv; ap=$d/airports.txt; touch "$rt"
     # Airports to guess where a plane without a known route lands, made once from Natural Earth.
     [ -s "$ap" ] || { [ -s "$d/ne/ne_10m_airports.geojson" ] && jq -r '.features[] | select((.properties.iata_code // "") != "" and ((.properties.type // "") | test("major|mid"))) | "\(.geometry.coordinates[1] * 1000 | round / 1000) \(.geometry.coordinates[0] * 1000 | round / 1000) \(.properties.iata_code) \(if (.properties.type | test("major")) then 1 else 0 end)"' "$d/ne/ne_10m_airports.geojson" > "$ap.tmp" && mv "$ap.tmp" "$ap"; }
@@ -248,7 +264,9 @@ face "sky.net" {
     near || { fix "$out"; [ -s "$out" ] && emit "$out"; }
     recent=$(awk -v a="$cla" -v o="$clo" -v now="$now" -v ttl="$ttl" -v f="$force" -v hs="$hs" -v rad="$rad" '$1 > now - ttl && $1 >= f && $4 == hs && $5 >= rad { x = ($3 - o + 540) % 360 - 180; if (x < 0) x = -x; y = $2 - a; if (y < 0) y = -y; c = cos(a * 3.14159 / 180); if (y <= 0.6 && x * c <= 0.6) { print 1; exit } }' "$flog")
     [ -n "$recent" ] && exit 0
-    exec 9>"$out.lock"; flock -n 9 || exit 0
+    # One fetch on the network at a time (several piled up while following and zooming, 44 processes, and Android
+    # killed Linux at 17:43): a newer one waits for the older, which gives up as soon as its area isn't wanted.
+    exec 9>"$d/acs.lock"; flock -w 25 9 || exit 0; wanted || exit 0
     # The fresh planes replace their older selves in the pool (by hex); the rest stay for 30 minutes.
     merge() { ( flock 8; awk -F'|' -v now="$(date +%s)" 'FNR == NR { s[$1] = 1; print; next } !($1 in s) && NF > 24 && $12 > now - 1800' "$out" "$pool" | head -6000 > "$pool.t" && mv "$pool.t" "$pool" ) 8>"$pool.lock"; }
     tmp=$(mktemp -d)
@@ -277,6 +295,7 @@ face "sky.net" {
         k=$(awk -v a="$cla" 'BEGIN{c=cos(a*3.14159/180); if(c<0.3)c=0.3; printf "%.2f", 8/c}')
         i=0
         for dy in -8 0 8; do for dx in -1 0 1; do
+          wanted || break 2
           st run "OpenSky refused · fetching area $((i+1))/9 from adsb.lol"
           la=$(awk -v a="$cla" -v b="$dy" 'BEGIN{x=a+b; if(x>85)x=85; if(x<-85)x=-85; printf "%.2f", x}')
           lo=$(awk -v a="$clo" -v b="$dx" -v k="$k" 'BEGIN{x=a+b*k; if(x>180)x-=360; if(x<-180)x+=360; printf "%.2f", x}')
@@ -315,7 +334,7 @@ face "sky.net" {
       # phantom process killer then takes all of Linux down (sky-blackbox saw 144 at 16:50 on 2026-12-15).
       nj=0
       while read -r cs; do
-        room 24; ( r=$(rlook "$cs")
+        room 24; wanted || break; ( r=$(rlook "$cs")
           [ -n "$r" ] || r=-; echo "$cs|$r" > "$tmp/r-$cs" ) &
         nj=$((nj + 1)); [ $nj -ge 2 ] && { wait -n; nj=$((nj - 1)); }
       done < "$tmp/new"; wait
@@ -491,9 +510,11 @@ face "sky.net" {
   // Where the view was when the finger came down: what is fetched and read (planes, map pieces, borders) follows
   // this, not every move, so a drag doesn't start new loads at each degree it crosses; the finger lifting catches up.
   state hold = null
-  let qD = hold != null ? hold.d : dist
-  let qLat = hold != null ? hold.la : lookLat
-  let qLon = hold != null ? hold.lo : lookLon
+  // In focus only the followed plane is drawn: its close-up area is all that is loaded, however far out the view.
+  let qD0 = hold != null ? hold.d : dist
+  let qD = follow && focusOn && sel != null ? min(qD0, 300) : qD0
+  let qLat = follow && sel != null && anchor != null ? anchor.la : hold != null ? hold.la : lookLat
+  let qLon = follow && sel != null && anchor != null ? anchor.lo : hold != null ? hold.lo : lookLon
   let farF = qD >= 1500
   // Half the box's height in degrees, zoomed out; 0 up close.
   let hs = !farF ? 0 : qD < 3000 ? 12 : qD < 7000 ? 20 : 30
@@ -578,6 +599,8 @@ face "sky.net" {
     }))
     .map(a => {
       id: a.hex, call: a.call, reg: a.reg, type: a.type, kt: a.gs, vs: a.vs, squawk: a.squawk, dest: a.dest, orig: a.orig, guess: a.guess, ago: a.dt,
+      // Its way, for the route lines: where it lands (B) and where it took off (O), unit vectors.
+      B: a.B, O: get(a, "O", null),
       toGo: a.B == null ? 0 : a.D - a.d,
       la: a.P == null ? a.la0 + cos(rad((a.trk0 + a.h) / 2)) * a.d / 111.2 : deg(asin(clamp(a.P[1], -1, 1))),
       lo: a.P == null ? a.lo0 + sin(rad((a.trk0 + a.h) / 2)) * a.d / a.klo : deg(atan2(a.P[0], a.P[2])),
@@ -612,6 +635,20 @@ face "sky.net" {
     # Only a plane seen in the last 20 minutes (5 when it was low, near landing), the newest copy: an older one has often landed since, and would
     # never show up on the map to be followed (it used to find ACA174 an hour after it landed). A registration matches with or without its dash.
     look() { awk -F'|' -v q="$1" -v now="$(date +%s)" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == q || toupper($4) == q || r == q || toupper($1) == q) && ($12 > now - 1200 && ($7 + 0 > 10000 || $12 > now - 300)) && $12 > bt { bt = $12; b = $1 "|" $5 "|" $6 "|" $2 "|" $4 "|" $3 "|" $16 "|" $15 } END { if (b != "") print b }' "$d/pool.txt" "$d"/world/c/*.txt 2>/dev/null; }
+    # Offline (no server answered): the saved sightings of the last 6 hours, the newest one, answered where the
+    # plane should be by now (its route at its speed, else straight on), unless it landed over 20 minutes ago.
+    old() { awk -F'|' -v q="$1" -v now="$(date +%s)" 'BEGIN { P = 3.14159265 / 180; RE = 6371 }
+      NF > 24 { r = toupper($4); gsub("-", "", r) }
+      NF > 24 && (toupper($2) == q || toupper($4) == q || r == q || toupper($1) == q) && $12 > now - 21600 && $12 > bt {
+        dt = now - $12; kms = $8 * 0.000514444; f = kms * dt / RE; ax = $19; ay = $20; az = $21
+        if ($22 != "" && $25 > 0.000001) { om = $25; if (f > om) { if ((f - om) * RE / (kms > 0.01 ? kms : 0.01) > 1200) next; f = om }
+          s = sin(om); x = (sin(om - f) * ax + sin(f) * $22) / s; y = (sin(om - f) * ay + sin(f) * $23) / s; z = (sin(om - f) * az + sin(f) * $24) / s
+        } else { if (dt > 3600 && kms > 0.03) next
+          la = $5 * P; lo = $6 * P; h = $9 * P; hx = -sin(la) * sin(lo) * cos(h) + cos(lo) * sin(h); hy = cos(la) * cos(h); hz = -sin(la) * cos(lo) * cos(h) - sin(lo) * sin(h)
+          x = ax * cos(f) + hx * sin(f); y = ay * cos(f) + hy * sin(f); z = az * cos(f) + hz * sin(f) }
+        if (y > 1) y = 1; if (y < -1) y = -1
+        bt = $12; b = $1 "|" sprintf("%.5f", atan2(y, sqrt(x * x + z * z)) / P) "|" sprintf("%.5f", atan2(x, z) / P) "|" $2 "|" $4 "|" $3 "|" $16 "|" $15 }
+      END { if (b != "") print b }' "$d/pool.txt" "$d/world/joined.txt" 2>/dev/null; }
     say() { log "$q" "$1 ($(( $(date +%s) - t0 )) s)"; echo "$1"; exit 0; }
     # Nothing to look for: answered at once (an empty q used to match any saved plane with no registration).
     qq=$(printf %s "$q" | tr -d -); [ -n "$qq" ] || say "none|$q|||$tag|"
@@ -646,7 +683,7 @@ face "sky.net" {
     ( j=0; for k in $(for c in $cnames; do echo "callsign/$c"; done; for c in $rnames; do echo "registration/$c"; done); do [ $j -gt 0 ] && sleep 1.1; ask "b$j" "https://opendata.adsb.fi/api/v2/$k"; j=$((j + 1)); done ) &
     wait
     # Offline: no server answered at all.
-    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || say "none|$q|||$tag|off"
+    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || { r=$(old "$q"); [ -z "$r" ] && [ -n "$icao" ] && r=$(old "$icao"); [ -z "$r" ] && [ "$qq" != "$q" ] && r=$(old "$qq"); [ -n "$r" ] && out "$r" saved; say "none|$q|||$tag|off"; }
     # The freshest position among the answers, as the line the area download makes; then its route, and into the
     # saved planes (pool.txt), so the area around it shows it and it can be followed even if adsb.lol has not got it.
     for f in "$tmp"/*.json; do jq -c '.ac[]?' "$f" 2>/dev/null; done | jq -rs --argjson now "$(date +%s)" '[.[] | select(.lat != null and .lon != null)] | sort_by(.seen_pos // 99) | .[0] | select(. != null)
@@ -795,10 +832,16 @@ face "sky.net" {
   let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
-  on follow { if !value && resumed && !findGo && !findBusy { followQ = "" } }
+  on follow {
+    pan = false
+    cardOff = false
+    if !value { anchor = null }
+    if !value && resumed { focusOn = false }
+    if !value && resumed && !findGo && !findBusy { followQ = "" }
+  }
   let loading = stLoad || (findGo && sel != null && selP == null) || (searchOpen && findBusy) || (sugOn && len(trim(findT)) >= 2 && sugR == null)
-  let tLat = follow && selP != null ? selP.la : lookLat ?? lat ?? 20
-  let tLon = follow && selP != null ? selP.lo : lookLon ?? lon ?? 0
+  let tLat = follow && selP != null && !pan ? selP.la : lookLat ?? lat ?? 20
+  let tLon = follow && selP != null && !pan ? selP.lo : lookLon ?? lon ?? 0
   // Following, the camera flies on with the plane between ticks, by the same glide the plane is drawn with, so it
   // stays in the middle instead of drifting off and jumping back at each tick. Labels and call signs are still
   // chosen with the camera of the tick (fcam), so a frame only moves the camera.
@@ -1113,6 +1156,9 @@ face "sky.net" {
       function rib(m,   i, a, b, cx, cy, cz, l, base, w) {
         done()
         if (n < 2) { n = 0; return }
+        # At most 40000 triangles in all: past 60000 the launcher drops the whole scene (the map went blank).
+        if (tot + 2 * (n - 1) > 40000) { n = 0; return }
+        tot += 2 * (n - 1)
         if (nt > 0 && nt + 2 * (n - 1) > 400) flush()
         if (m != cur) { print "usemtl " m; cur = m }
         base = nv; w = HW[m] * K / 2
@@ -1198,8 +1244,9 @@ face "sky.net" {
   let isz = dist > 7000 ? 5 : dist > 2500 ? 9 : dist > 1200 ? 12 : dist > 500 ? 20 : 28
   let airCap = dist < 600 ? 150 : 400
   // The nearest planes, and always the one selected: a followed plane far down the list (an older saved one) used to vanish.
-  // Zoomed out while following (focus), only the followed plane is drawn: no other planes, trails or bubbles.
-  let focus = fG && dist > 450
+  // Focus (its button, while following): only the followed plane is drawn, no other planes, trails or bubbles, so
+  // zooming out shows its whole way to where it lands and draws far less.
+  let focus = fG && focusOn
   let airL = pMode == "bub" || focus ? [] : planes.take(airCap)
   let airM = (airL + (selP != null && (pMode != "bub" || focus) && !any(airL, p => p.id == sel) ? [selP] : []) + (gP != null && pMode != "bub" && !any(airL, p => p.id == gP.id) && (selP == null || selP.id != gP.id) ? [gP] : [])).map(p => {
     p: p,
@@ -1247,7 +1294,11 @@ face "sky.net" {
     // Following: the area that is loaded (around lookLat/lookLon) moves with the plane, so it never flies out of
     // it and gets lost. Cache first: the new area shows the saved planes at once, the fetch then adds to them.
     if fG && headUp { yaw = selP.mvh }
-    if fG && abs(selP.la - (lookLat ?? 0)) + abs(((selP.lo - (lookLon ?? 0)) + 540) % 360 - 180) > 0.4 { lookLat = selP.la; lookLon = selP.lo }
+    // The flight the user is on has landed (slow and low), or 20 hours have passed: back to the phone's location.
+    let ob = onboard == null ? null : planes.find(q => q.id == onboard.id)
+    if onboard != null && (clk - onboard.at > 72000 || (ob != null && ob.kt < 60 && ob.altFt < 1500)) { onboard = null }
+    if fG && !pan && abs(selP.la - (lookLat ?? 0)) + abs(((selP.lo - (lookLon ?? 0)) + 540) % 360 - 180) > 0.4 { lookLat = selP.la; lookLon = selP.lo }
+    if fG && (anchor == null || abs(selP.la - anchor.la) + abs(((selP.lo - anchor.lo) + 540) % 360 - 180) > 0.4) { anchor = {la: selP.la, lo: selP.lo} }
   }
   on raw {
     let fresh = value.filter(a => get(born, a.hex, null) == null)
@@ -1287,7 +1338,7 @@ face "sky.net" {
       dist = bLv == "A" ? 3500 : 1100
     } else if h != null && h.d < 44 * 44 {
       sel = h.id
-    } else {
+    } else if !fG {
       sel = null
       follow = false
     }
@@ -1301,7 +1352,7 @@ face "sky.net" {
       let k = min(dist, 9000) * 1.1 / H
       let dx = glide[0] * dt
       let dy = glide[1] * dt
-      follow = false
+      if fG { pan = true } else { follow = false }
       lookLat = clamp(tLat + (dx * sin(rad(yaw)) + dy * cos(rad(yaw))) * k / 111.2, -85, 85)
       lookLon = ((tLon + (-dx * cos(rad(yaw)) + dy * sin(rad(yaw))) * k / (111.32 * max(cos(rad(tLat)), 0.1))) + 540) % 360 - 180
       if abs(glide[0]) + abs(glide[1]) < 60 {
@@ -1483,23 +1534,39 @@ face "sky.net" {
       // The selected or followed plane's way, on the ground along great circles: yellow ahead to where it lands,
       // dashed behind from where it took off, so the map can be moved around and the flight read on it. Points
       // behind the Earth are left out. Dashes are about 15 km long, segments ahead about 40 km.
+      // The lines run through the plane, at its height as drawn, and come down to the ground over the last 250 km
+      // to where it lands (and up over the first 250 km from where it took off).
+      let pp = sa == null ? null : [sa.P[0] + sa.V[0] * fe, sa.P[1] + sa.V[1] * fe, sa.P[2] + sa.V[2] * fe]
+      let pr = pp == null ? RE : sqrt(dot(pp, pp))
+      let pu = pp == null ? null : [pp[0] / pr, pp[1] / pr, pp[2] / pr]
       let rB = sa == null ? null : get(sa.p, "B", null)
       let rO = sa == null ? null : get(sa.p, "O", null)
-      let w1 = rB == null ? 0 : acos(clamp(dot(sa.u, rB), -1, 1))
-      let w2 = rO == null ? 0 : acos(clamp(dot(sa.u, rO), -1, 1))
+      let w1 = rB == null ? 0 : acos(clamp(dot(pu, rB), -1, 1))
+      let w2 = rO == null ? 0 : acos(clamp(dot(pu, rO), -1, 1))
       let n1 = clamp(round(w1 * RE / 40), 4, 120)
       let n2 = clamp(round(w2 * RE / 15), 4, 240) * 2
-      let ahead = w1 < 0.0005 ? [] : range(n1 + 1).map(i => range(3).map(c => (sin((1 - i / n1) * w1) * sa.u[c] + sin(i / n1 * w1) * rB[c]) / sin(w1) * RE)).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
-      let behind = w2 < 0.0005 ? [] : range(n2 + 1).map(i => range(3).map(c => (sin((1 - i / n2) * w2) * rO[c] + sin(i / n2 * w2) * sa.u[c]) / sin(w2) * RE)).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
+      let ahead = w1 < 0.0005 ? [] : range(n1 + 1).map(i => range(3).map(c => (sin((1 - i / n1) * w1) * pu[c] + sin(i / n1 * w1) * rB[c]) / sin(w1) * (RE + (pr - RE) * clamp((1 - i / n1) * w1 * RE / 250, 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
+      let behind = w2 < 0.0005 ? [] : range(n2 + 1).map(i => range(3).map(c => (sin((1 - i / n2) * w2) * rO[c] + sin(i / n2 * w2) * pu[c]) / sin(w2) * (RE + (pr - RE) * clamp(i / n2 * w2 * RE / 250, 0, 1)))).map(v => dot(v, eye) > RE2 ? project(v, cam, W, H) : null)
       for i in range(max(len(behind) - 1, 0)) {
         if i % 2 == 0 && behind[i] != null && behind[i + 1] != null {
-          line(behind[i].x, behind[i].y, behind[i + 1].x, behind[i + 1].y, stroke: alpha(yellow, 0.8), width: 2, cap: round)
+          line(behind[i].x, behind[i].y, behind[i + 1].x, behind[i + 1].y, stroke: alpha("#ffd400", 0.75), width: 2, cap: round)
         }
       }
       for i in range(max(len(ahead) - 1, 0)) {
         if ahead[i] != null && ahead[i + 1] != null {
-          line(ahead[i].x, ahead[i].y, ahead[i + 1].x, ahead[i + 1].y, stroke: yellow, width: 3, cap: round)
+          line(ahead[i].x, ahead[i].y, ahead[i + 1].x, ahead[i + 1].y, stroke: "#ffd400", width: 3, cap: round)
         }
+      }
+      // Where it lands and where it took off, marked at the lines' ends with their codes.
+      let dq = len(ahead) > 0 ? ahead[len(ahead) - 1] : null
+      let oq = len(behind) > 0 ? behind[0] : null
+      if dq != null {
+        circle(dq.x, dq.y, 6, stroke: "#ffd400", width: 2)
+        text(get(sa.p, "dest", ""), dq.x + 10, dq.y, size: 12, bold: true, color: "#ffd400", font: mono)
+      }
+      if oq != null {
+        circle(oq.x, oq.y, 4, stroke: alpha("#ffd400", 0.75), width: 1.5)
+        text(get(sa.p, "orig", ""), oq.x + 8, oq.y, size: 11, color: alpha("#ffd400", 0.75), font: mono)
       }
       let sq = sa != null && dot(sa.u, eye) * RE > RE2 ? project([sa.P[0] + sa.V[0] * fe, sa.P[1] + sa.V[1] * fe, sa.P[2] + sa.V[2] * fe], cam, W, H) : null
       if sq != null {
@@ -1561,7 +1628,7 @@ face "sky.net" {
             // The ground under the finger follows it.
             if moved {
               let k = min(dist, 9000) * 1.1 / H
-              follow = false
+              if fG { pan = true } else { follow = false }
               lookLat = clamp(tLat + (dx * sin(rad(yaw)) + dy * cos(rad(yaw))) * k / 111.2, -85, 85)
               lookLon = ((tLon + (-dx * cos(rad(yaw)) + dy * sin(rad(yaw))) * k / (111.32 * max(cos(rad(tLat)), 0.1))) + 540) % 360 - 180
             }
@@ -1626,7 +1693,7 @@ face "sky.net" {
             }
           }
         }
-        Box { onTap: { forceAt3 = [fixed(lookLat ?? lat ?? 0, 1), fixed(lookLon ?? lon ?? 0, 1), dist >= 1500 ? hs : 8]; forceAt = clk }; SideBtn { icon: refreshing ? "⟳" : "↻"; cap: refreshing ? "updating" : "refresh"; on: refreshing } }
+        Box { onTap: { forceAt3 = [fixed(qLat ?? lat ?? 0, 1), fixed(qLon ?? lon ?? 0, 1), dist >= 1500 ? hs : 8]; forceAt = clk }; SideBtn { icon: refreshing ? "⟳" : "↻"; cap: refreshing ? "updating" : "refresh"; on: refreshing } }
         Box { onTap: { searchOpen = !searchOpen; settingsOpen = false; layersOpen = false; findT = ""; sugOn = false }; SideBtn { icon: "🔍"; cap: "search"; on: searchOpen } }
         Box { onTap: { settingsOpen = !settingsOpen; searchOpen = false; layersOpen = false }; SideBtn { icon: "⚙"; cap: "settings"; on: settingsOpen } }
       }
@@ -1865,9 +1932,13 @@ face "sky.net" {
               Box { onTap: { tilt = tilt < 25 ? 45 : tilt < 60 ? 80 : 15; if dist > 2000 { dist = 600 } }; SideBtn { icon: tilt < 25 ? "◣" : tilt < 60 ? "◢" : "▼"; cap: "tilt" } }
             }
             // Where the phone is now (not a typed city), with the planes saved around it: they show offline too.
-            Box { onTap: { lookLat = here != null && here.available && here.lat != null ? here.lat : null; lookLon = here != null && here.available && here.lat != null ? here.lon : null; follow = false; sel = null; dist = 600; tilt = 32; yaw = 0 }; SideBtn { icon: "◎"; cap: "location" } }
+            // On a flight (onboard): that plane, followed (searched for when it is not loaded). Else the phone's own spot.
+            Box { onTap: { if onboard != null && any(planes, q => q.id == onboard.id) { sel = onboard.id; follow = true; dist = 600; tilt = 32 } else if onboard != null { findQ = onboard.call; findN = findN + 1; findGo = false } else { lookLat = here != null && here.available && here.lat != null ? here.lat : null; lookLon = here != null && here.available && here.lat != null ? here.lon : null; follow = false; sel = null; dist = 600; tilt = 32; yaw = 0 } }; SideBtn { icon: "◎"; cap: "location"; on: onboard != null } }
             if selP == null {
               Box { onTap: { follow = false; dist = 22000 }; SideBtn { icon: "◯"; cap: "globe"; on: dist > 7000 } }
+            }
+            if fG {
+              Box { onTap: cardOff = !cardOff; SideBtn { icon: "▤"; cap: "details"; on: !cardOff } }
             }
             Box { onTap: { layersOpen = true; searchOpen = false; settingsOpen = false }; SideBtn { icon: "◫"; cap: "layers" } }
           }
@@ -1898,7 +1969,7 @@ face "sky.net" {
           Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
         }
       }
-      if selP != null {
+      if selP != null && !(fG && cardOff) {
         PlaneCard { p: selP }
       } else {
         Text {
@@ -1944,6 +2015,24 @@ face "sky.net" {
   on craft { if value.ok && value.out.response.aircraft != null { crafts = set(len(keys(crafts)) > 300 ? {} : crafts, lower(value.out.response.aircraft.mode_s ?? ""), value.out.response.aircraft) } }
   let fr = cR ?? (selP != null && route.ok && upper(route.out.response.flightroute.callsign ?? "") == selP.call ? route.out.response.flightroute : null)
   let ac = cA ?? (sel != null && craft.ok && lower(craft.out.response.aircraft.mode_s ?? "") == sel ? craft.out.response.aircraft : null)
+  // The card's route: adsbdb's answer when it matches where the plane flies, else the codes this widget knows
+  // with the names its route lookups saved (apnames.tsv: code|city|airport).
+  source apnF = file("~/.cache/sky3d/apnames.tsv")
+  let apRows = lines(apnF ?? "").map(l => split(l, "|")).filter(r => len(r) > 2)
+  let frOk = selP != null && fr != null && (selP.dest == "" || selP.guess || (fr.destination.iata_code ?? fr.destination.icao_code) == selP.dest)
+  let cRoute = selP != null && (frOk || (!selP.guess && selP.orig != "" && selP.dest != ""))
+  let cOc = !cRoute ? "" : frOk ? fr.origin.iata_code ?? fr.origin.icao_code : selP.orig
+  let cDc = !cRoute ? "" : frOk ? fr.destination.iata_code ?? fr.destination.icao_code : selP.dest
+  let cOr = apRows.find(r => r[0] == cOc)
+  let cDr = apRows.find(r => r[0] == cDc)
+  let cOcity = frOk ? fr.origin.municipality ?? "" : cOr != null ? cOr[1] : ""
+  let cDcity = frOk ? fr.destination.municipality ?? "" : cDr != null ? cDr[1] : ""
+  let cOname = frOk ? fr.origin.name ?? "" : cOr != null ? cOr[2] : ""
+  let cDname = frOk ? fr.destination.name ?? "" : cDr != null ? cDr[2] : ""
+  // How much of the way is flown: the great circle from departure to destination against what is left.
+  let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
+  let cProg = cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
+  let cEta = selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
 
   component PlaneCard(p) {
     Column {
@@ -1960,11 +2049,24 @@ face "sky.net" {
         Column {
           gap: 0
           weight: 1
-          Text { text: p.call; style: title; font: mono; color: accent; maxLines: 1 }
+          Row {
+            gap: 10
+            align: center
+            Text { text: p.call; style: title; font: mono; color: accent; maxLines: 1 }
+            // On this flight: ◎ location then means this plane (the phone gets no location fix in the air, offline).
+            Box {
+              onTap: onboard = onboard != null && onboard.id == p.id ? null : {id: p.id, call: p.call, at: clk}
+              Text { text: onboard != null && onboard.id == p.id ? "✓ I'm on it" : "✈ I'm on this flight"; style: small; font: mono; padding: [6, 4]; radius: 2 * corners; color: onboard != null && onboard.id == p.id ? background : "#ffd400"; background: onboard != null && onboard.id == p.id ? "#ffd400" : alpha("#ffd400", 0.14) }
+            }
+            Box { weight: 1 }
+          }
           Text { text: lower(fr.airline.name ?? ac.registered_owner ?? "—"); style: small; font: mono; color: muted; maxLines: 1 }
         }
         Box { onTap: { follow = !follow; if follow && dist > 300 { dist = 120 } }; Chip { label: follow ? "following" : "follow"; on: follow } }
-        Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { sel = null; follow = false } }
+        // Focus follows too, and draws only this plane and its way: zoom out to see it to where it lands.
+        Box { onTap: { focusOn = !(focusOn && follow); if focusOn { follow = true; pan = false } }; Chip { label: "focus"; on: focusOn && follow } }
+        if pan && follow { Box { onTap: { pan = false; lookLat = selP.la; lookLon = selP.lo }; Chip { label: "⌖ plane" } } }
+        Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { if follow { cardOff = true } else { sel = null } } }
       }
       if get(p, "gnd", false) {
         Row {
@@ -1975,35 +2077,42 @@ face "sky.net" {
         }
       }
 
-      if fr != null && (p.dest == "" || p.guess || (fr.destination.iata_code ?? fr.destination.icao_code) == p.dest) {
+      // Where it flies from and to: codes, cities and airports' names (from adsbdb, else saved by the route
+      // lookups, so offline too), a bar from the departure that fills as the plane gets nearer where it lands,
+      // and when it should land, at the speed it flies now.
+      if cRoute {
         Row {
           gap: 10
           align: center
           Column {
             gap: 0
             weight: 1
-            Text { text: fr.origin.iata_code ?? fr.origin.icao_code; style: title; font: mono; maxLines: 1 }
-            Text { text: lower(fr.origin.municipality ?? fr.origin.name); style: label; font: mono; color: muted; maxLines: 1 }
+            Text { text: cOc; style: title; font: mono; maxLines: 1 }
+            Text { text: lower(cOcity); style: label; font: mono; color: muted; maxLines: 1 }
+            Text { text: lower(cOname); style: small; font: mono; color: alpha(muted, 0.8); maxLines: 2 }
           }
-          Text { text: "──✈──"; font: mono; color: accent }
+          Canvas {
+            weight: 1
+            height: 26
+            line(4, 13, width - 4, 13, stroke: alpha(accent, 0.25), width: 2, cap: round)
+            line(4, 13, 4 + (width - 8) * cProg, 13, stroke: accent, width: 3, cap: round)
+            circle(4, 13, 3.5, fill: accent)
+            circle(width - 4, 13, 3.5, stroke: accent, width: 1.5)
+            text("✈", clamp(4 + (width - 8) * cProg, 10, width - 10), 13, size: 15, color: accent, align: "center")
+          }
           Column {
             gap: 0
             weight: 1
-            Text { text: fr.destination.iata_code ?? fr.destination.icao_code; style: title; font: mono; align: end; maxLines: 1 }
-            Text { text: lower(fr.destination.municipality ?? fr.destination.name); style: label; font: mono; color: muted; align: end; maxLines: 1 }
+            Text { text: cDc; style: title; font: mono; align: end; maxLines: 1 }
+            Text { text: lower(cDcity); style: label; font: mono; color: muted; align: end; maxLines: 1 }
+            Text { text: lower(cDname); style: small; font: mono; color: alpha(muted, 0.8); align: end; maxLines: 2 }
           }
         }
-        if p.guess && p.dest != "" {
+        if cEta > 0 {
+          Text { text: "lands ≈ ${fmtTime(cEta, "HH:mm")} your time · in ${fmtDuration(round((cEta - clk) / 60) * 60)} · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2 }
+        }
+        if p.guess && p.dest != "" && fr != null {
           Text { text: "the route listed for this flight, but the plane is not heading there: flown to ${p.dest}, the likeliest airport ahead"; style: small; font: mono; color: yellow; maxLines: 2 }
-        }
-      } else if !p.guess && p.orig != "" && p.dest != "" {
-        // The route this widget already knows (from an earlier lookup), while adsbdb is asked for the airports' names.
-        Row {
-          gap: 10
-          align: center
-          Text { text: p.orig; style: title; font: mono; maxLines: 1; weight: 1 }
-          Text { text: "──✈──"; font: mono; color: accent }
-          Text { text: p.dest; style: title; font: mono; align: end; maxLines: 1; weight: 1 }
         }
       } else {
         Text { text: (route == null && p.call != upper(p.id) ? "looking up the route…" : "route unknown") + (p.guess && p.dest != "" ? " · flown to ${p.dest}, the likeliest airport ahead (a guess) · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"}" : ""); style: small; font: mono; color: muted; maxLines: 2 }
