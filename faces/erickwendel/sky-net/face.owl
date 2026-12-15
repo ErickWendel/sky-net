@@ -556,9 +556,9 @@ face "sky.net" {
     [ -s "$tmp/one" ] || say "none|$q|||$tag|"
     # On the ground (before take-off or after landing): not drawn, so not followed; says at which airport it is.
     if grep -q '|g$' "$tmp/one"; then
-      IFS='|' read -r h c t rg la lo _ <<< "$(cat "$tmp/one")"
+      IFS='|' read -r h c t rg la lo _ _ trk _ <<< "$(cat "$tmp/one")"
       at=$(awk -v a="$la" -v o="$lo" '{ y = $1 - a; x = ($2 - o) * cos(a * 0.01745); k = x * x + y * y; if (b == "" || k < bk) { bk = k; b = $3 } } END { if (bk < 0.05) print b }' "$d/airports.txt" 2>/dev/null)
-      say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t"
+      say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t|$h|$trk|$c"
     fi
     cut -d'|' -f1-13 "$tmp/one" > "$tmp/raw"
     cs=$(cut -d'|' -f2 "$tmp/raw"); rt=$d/routes.tsv; ap=$d/airports.txt; touch "$rt" "$ap"
@@ -581,6 +581,8 @@ face "sky.net" {
   state waitQ = "" persist
   state waitAp = "" persist
   state waitAt = 0 persist
+  // Where that plane stands, to draw it there (in magenta) and show its card on a tap: {id, call, reg, type, la, lo, trk}.
+  state waitG = null persist
   source findR = cmd(findQ == "" ? "true" : "bash -c ${sh(FIND)} sky3d ${sh(findQ)} ${sh(findN)} find ${sh(JOIN)} ${sh(AIRL)}") timeout 40s
   let findF = split(trim(findR ?? ""), "|")
   // The search asked last is still running: its answer ends with the findN it was asked with.
@@ -638,10 +640,11 @@ face "sky.net" {
           follow = false
           lookLat = clamp(num(findF[2], 0), -85, 85)
           lookLon = num(findF[3], 0)
-          dist = 300
+          dist = 120
         }
         waitQ = findQ
         waitAp = findF[7] ?? ""
+        waitG = (findF[9] ?? "") == "" ? null : {id: lower(findF[9]), call: (findF[11] ?? "") != "" ? findF[11] : findQ, reg: findF[6] ?? "", type: findF[8] ?? "", la: num(findF[2], 0), lo: num(findF[3], 0), trk: num(findF[10], 0)}
         searchOpen = false
       } else if waitQ != findQ {
         waitQ = ""
@@ -656,7 +659,9 @@ face "sky.net" {
   on selP { if findGo && value != null { follow = true; if dist > 300 { dist = 300 }; findGo = false } }
   on sel { if findGo && value != lower(findF[0] ?? "") { findGo = false } }
 
-  let selP = sel == null ? null : planes.find(p => p.id == sel)
+  // The searched plane waiting on the ground, as a plane that stands still (gnd), until it is found flying.
+  let gP = waitQ == "" || waitG == null ? null : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: "", orig: "", guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
+  let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let loading = stLoad || (findGo && sel != null && selP == null) || (searchOpen && findBusy) || (sugOn && len(trim(findT)) >= 2 && sugR == null)
   let tLat = follow && selP != null ? selP.la : lookLat ?? lat ?? 20
   let tLon = follow && selP != null ? selP.lo : lookLon ?? lon ?? 0
@@ -1059,11 +1064,11 @@ face "sky.net" {
   let airCap = dist < 600 ? 150 : 400
   // The nearest planes, and always the one selected: a followed plane far down the list (an older saved one) used to vanish.
   let airL = pMode == "bub" ? [] : planes.take(airCap)
-  let airM = (airL + (selP != null && pMode != "bub" && !any(airL, p => p.id == sel) ? [selP] : [])).map(p => {
+  let airM = (airL + (selP != null && pMode != "bub" && !any(airL, p => p.id == sel) ? [selP] : []) + (gP != null && pMode != "bub" && !any(airL, p => p.id == gP.id) && (selP == null || selP.id != gP.id) ? [gP] : [])).map(p => {
     p: p,
     u: [cos(rad(p.la)) * sin(rad(p.lo)), sin(rad(p.la)), cos(rad(p.la)) * cos(rad(p.lo))],
-    hk: p.altFt * 0.0003048 * EXAG,
-    c: p.id == sel ? white : p.altFt < 10000 ? orange : p.altFt < 26000 ? yellow : cyan,
+    hk: get(p, "gnd", false) ? 0.03 : p.altFt * 0.0003048 * EXAG,
+    c: get(p, "gnd", false) ? (p.id == sel ? bright_magenta : magenta) : p.id == sel ? white : p.altFt < 10000 ? orange : p.altFt < 26000 ? yellow : cyan,
     // Laid flat facing up, turned to its heading, tipped to its latitude, then round to its longitude.
     t: [-p.la, p.lo, -p.track],
     ts: [90 - p.la, p.lo, 0]
@@ -1696,7 +1701,7 @@ face "sky.net" {
           background: alpha(background, 0.85)
           radius: 2 * corners
           Text { text: "🛫"; style: small }
-          Text { text: "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · it will be followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
           Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
         }
       }
@@ -1767,6 +1772,14 @@ face "sky.net" {
         }
         Box { onTap: { follow = !follow; if follow && dist > 300 { dist = 120 } }; Chip { label: follow ? "following" : "follow"; on: follow } }
         Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { sel = null; follow = false } }
+      }
+      if get(p, "gnd", false) {
+        Row {
+          gap: 8
+          align: center
+          Text { text: "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
+          Text { text: "stop"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: { waitQ = ""; sel = null; follow = false } }
+        }
       }
 
       if fr != null {
