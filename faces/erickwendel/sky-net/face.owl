@@ -1208,9 +1208,18 @@ face "sky.net" {
   // None while following a plane: they are around home, and the view is on the plane.
   let rings = fG ? [] : ringsU.map(r => round(r * (imp ? 1.609344 : 1) * 10) / 10)
   let gKinds = (layers.coast ? "c" : "") + ((layers.borders ?? true) ? "bs" : "") + (layers.roads ? (minorOn ? "Rr" : "R") : "")
-  source groundObj = cmd(lat == null ? "true" : "bash -c ${sh(GATE + GROUND)} sky3d ${sh(lv)} ${sh(aLat)} ${sh(aLon)} ${sh(aHs)} ${sh(fixed(kpd, 3))} ${sh(gKinds == '' ? '-' : gKinds)} ${sh(detailOn && trim(regionDone ?? '') != '' ? 1 : 0)} ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(bLon, 2))} ${sh(layers.coast ? 1 : 0)} ${sh(fixed(lat, 2))} ${sh(fixed(lon, 2))} ${sh(join(rings, ','))} ${sh(lv == 1 && trim(atTiles ?? '') != '' ? 1 : 0)} ${sh(coastCoarse)}") every 24h timeout 30s
+  source groundObj = cmd(lat == null ? "true" : "bash -c ${sh("_gskip=1;" + GATE + GROUND)} sky3d ${sh(lv)} ${sh(aLat)} ${sh(aLon)} ${sh(aHs)} ${sh(fixed(kpd, 3))} ${sh(gKinds == '' ? '-' : gKinds)} ${sh(detailOn && trim(regionDone ?? '') != '' ? 1 : 0)} ${sh(fixed(rLat, 1))} ${sh(fixed(rLon, 1))} ${sh(fixed(bLon, 2))} ${sh(layers.coast ? 1 : 0)} ${sh(fixed(lat, 2))} ${sh(fixed(lon, 2))} ${sh(join(rings, ','))} ${sh(lv == 1 && trim(atTiles ?? '') != '' ? 1 : 0)} ${sh(coastCoarse)}") every 24h timeout 30s
   let GMAT = {c: alpha(accent, 0.85), b: alpha(foreground, 0.6), s: alpha(foreground, 0.28), R: alpha(foreground, 0.42), r: alpha(foreground, 0.2), g: alpha(cyan, 0.6), ring: alpha(accent, 0.3)}
-  let mGround = split(groundObj ?? "", "#--").filter(t => len(t) > 20).map(t => parseObj(t, GMAT))
+  // As games do: the map drawn last stays up while the next one is made (never a blank map while moving), and
+  // only its pieces on the side of the Earth facing the camera are drawn, at most 100 of them (each up to 400
+  // triangles: the launcher drops a whole scene past 60000).
+  state groundKeep = ""
+  on groundObj { if value != null { groundKeep = value } }
+  let gChunks = split(groundObj ?? groundKeep, "#--").filter(t => len(t) > 20).map(t => {
+    m: parseObj(t, GMAT),
+    w: words(first(lines(t).filter(l => startsWith(l, "v "))) ?? "v 0 0 1")
+  }).map(g => {m: g.m, c: [num(g.w[1], 0), num(g.w[2], 0), num(g.w[3], 1)]}).map(g => {m: g.m, c: g.c.map(x => x / max(sqrt(dot(g.c, g.c)), 1))})
+  let mGround = gChunks.filter(g => dot(g.c, eU) > RE / eyeL - 0.08).take(100).map(g => g.m)
 
   // The grid's dots, likewise: a small square per dot, tinted by day and night.
   let GRID = """
