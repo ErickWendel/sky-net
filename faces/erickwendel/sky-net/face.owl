@@ -70,6 +70,9 @@ face "sky.net" {
   state anchor = null
   // Following: the card put away by the side button "details", the plane still followed.
   state cardOff = false
+  // The leg the followed plane was last seen flying ({id, orig, dest}): on the ground at its destination it has
+  // landed, and the card shows that leg done (not the next one it will fly).
+  state lastLeg = null persist
   state sel = null
   state follow = false
   state fingers = []
@@ -847,6 +850,7 @@ face "sky.net" {
   // chosen with the camera of the tick (fcam), so a frame only moves the camera.
   let fe = flyAt == tick ? clamp(flyT, 0, tstep + 2) : clamp(clk - tick, 0, tstep + 2)
   let fG = follow && selP != null
+  let landed = selP != null && get(selP, "gnd", false) && lastLeg != null && lastLeg.id == selP.id && (waitAp == "" || waitAp == lastLeg.dest)
   let fSpd = !fG ? 0 : selP.toGo > 0 || selP.ago < 1200 ? selP.kt * 0.000514444 : 0
   let vLat = fG ? tLat + cos(rad(selP.mvh)) * fSpd * fe / 111.2 : tLat
   let vLon = fG ? tLon + sin(rad(selP.mvh)) * fSpd * fe / (111.32 * max(cos(rad(tLat)), 0.1)) : tLon
@@ -1303,6 +1307,9 @@ face "sky.net" {
     // Following: the area that is loaded (around lookLat/lookLon) moves with the plane, so it never flies out of
     // it and gets lost. Cache first: the new area shows the saved planes at once, the fetch then adds to them.
     if fG && headUp { yaw = selP.mvh }
+    if fG && !get(selP, "gnd", false) && !selP.guess && selP.orig != "" && selP.dest != "" && (lastLeg == null || lastLeg.id != selP.id || lastLeg.dest != selP.dest) { lastLeg = {id: selP.id, orig: selP.orig, dest: selP.dest} }
+    // Landed with the user on board: the phone's own location works again.
+    if landed && onboard != null && onboard.id == selP.id { onboard = null }
     // The flight the user is on has landed (slow and low), or 20 hours have passed: back to the phone's location.
     let ob = onboard == null ? null : planes.find(q => q.id == onboard.id)
     if onboard != null && (clk - onboard.at > 72000 || (ob != null && ob.kt < 60 && ob.altFt < 1500)) { onboard = null }
@@ -1974,7 +1981,7 @@ face "sky.net" {
           background: alpha(background, 0.85)
           radius: 2 * corners
           Text { text: "🛫"; style: small }
-          Text { text: "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
           Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
         }
       }
@@ -2029,18 +2036,18 @@ face "sky.net" {
   source apnF = file("~/.cache/sky3d/apnames.tsv")
   let apRows = lines(apnF ?? "").map(l => split(l, "|")).filter(r => len(r) > 2)
   let frOk = selP != null && fr != null && (selP.dest == "" || selP.guess || (fr.destination.iata_code ?? fr.destination.icao_code) == selP.dest)
-  let cRoute = selP != null && (frOk || (!selP.guess && selP.orig != "" && selP.dest != ""))
-  let cOc = !cRoute ? "" : frOk ? fr.origin.iata_code ?? fr.origin.icao_code : selP.orig
-  let cDc = !cRoute ? "" : frOk ? fr.destination.iata_code ?? fr.destination.icao_code : selP.dest
+  let cRoute = landed || selP != null && (frOk || (!selP.guess && selP.orig != "" && selP.dest != ""))
+  let cOc = !cRoute ? "" : landed ? lastLeg.orig : frOk ? fr.origin.iata_code ?? fr.origin.icao_code : selP.orig
+  let cDc = !cRoute ? "" : landed ? lastLeg.dest : frOk ? fr.destination.iata_code ?? fr.destination.icao_code : selP.dest
   let cOr = apRows.find(r => r[0] == cOc)
   let cDr = apRows.find(r => r[0] == cDc)
-  let cOcity = frOk ? fr.origin.municipality ?? "" : cOr != null ? cOr[1] : ""
-  let cDcity = frOk ? fr.destination.municipality ?? "" : cDr != null ? cDr[1] : ""
-  let cOname = frOk ? fr.origin.name ?? "" : cOr != null ? cOr[2] : ""
-  let cDname = frOk ? fr.destination.name ?? "" : cDr != null ? cDr[2] : ""
+  let cOcity = frOk && !landed ? fr.origin.municipality ?? "" : cOr != null ? cOr[1] : ""
+  let cDcity = frOk && !landed ? fr.destination.municipality ?? "" : cDr != null ? cDr[1] : ""
+  let cOname = frOk && !landed ? fr.origin.name ?? "" : cOr != null ? cOr[2] : ""
+  let cDname = frOk && !landed ? fr.destination.name ?? "" : cDr != null ? cDr[2] : ""
   // How much of the way is flown: the great circle from departure to destination against what is left.
   let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
-  let cProg = cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
+  let cProg = landed ? 1 : selP != null && get(selP, "gnd", false) ? 0 : cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
   let cEta = selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
 
   component PlaneCard(p) {
@@ -2081,7 +2088,7 @@ face "sky.net" {
         Row {
           gap: 8
           align: center
-          Text { text: "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
+          Text { text: landed ? "🛬 landed at ${lastLeg.dest} · followed again when it takes off" : "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
           Text { text: "stop"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: { waitQ = ""; sel = null; follow = false } }
         }
       }
