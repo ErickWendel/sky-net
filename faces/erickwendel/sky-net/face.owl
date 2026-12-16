@@ -833,6 +833,8 @@ face "sky.net" {
           lookLat = clamp(num(findF[2], 0), -85, 85)
           lookLon = num(findF[3], 0)
           if dist > 300 || dist < 200 { dist = 300 }
+          // Waiting at the gate: in focus, only it (or its airport) on the map, no other planes.
+          focusOn = true
         }
         waitQ = findQ
         if findN != reN { recent = ([upper(findQ)] + recent.filter(r => r != upper(findQ))).take(6) }
@@ -882,7 +884,7 @@ face "sky.net" {
     pan = false
     cardOff = false
     if !value { anchor = null }
-    if !value && resumed { focusOn = false }
+    if !value && resumed && waitQ == "" { focusOn = false }
     if !value && resumed && !findGo && !findBusy { followQ = "" }
   }
   let loading = stLoad || (findGo && sel != null && selP == null) || (searchOpen && findBusy) || (sugOn && len(trim(findT)) >= 2 && sugR == null)
@@ -1302,7 +1304,7 @@ face "sky.net" {
   // The nearest planes, and always the one selected: a followed plane far down the list (an older saved one) used to vanish.
   // Focus (its button, while following): only the followed plane is drawn, no other planes, trails or bubbles, so
   // zooming out shows its whole way to where it lands and draws far less.
-  let focus = fG && focusOn
+  let focus = focusOn && (fG || (waitQ != "" && selP == null))
   let airL = pMode == "bub" || focus ? [] : planes.take(airCap)
   let airM = (airL + (selP != null && (pMode != "bub" || focus) && !any(airL, p => p.id == sel) ? [selP] : []) + (gP != null && pMode != "bub" && !any(airL, p => p.id == gP.id) && (selP == null || selP.id != gP.id) ? [gP] : [])).map(p => {
     p: p,
@@ -2029,7 +2031,7 @@ face "sky.net" {
           if !tkoOn && len(wR) == 5 {
             Text { text: "🛫 taking off now"; style: small; font: mono; color: background; background: "#ffd400"; padding: [6, 4]; radius: 2 * corners; onTap: { tko = {call: waitCall, at: clk}; sel = waitG != null ? waitG.id : "tko-" + lower(waitCall); follow = true; cardOff = false } }
           }
-          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: { waitQ = ""; tko = null } }
+          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: { waitQ = ""; tko = null; focusOn = false } }
         }
       }
       if selP != null && !(fG && cardOff) {
