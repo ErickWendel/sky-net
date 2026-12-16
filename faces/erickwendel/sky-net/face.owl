@@ -828,7 +828,8 @@ face "sky.net" {
         // area in the same update as the search's answer (the 15:59:21 restart).
         if waitQ != findQ { waitAt = clk }
         if findN != reN {
-          sel = (findF[9] ?? "") != "" ? lower(findF[9]) : null
+          // Not seen yet (no hex): a stand-in at its gate, "w-" and its call sign, so it has a card and is followed.
+          sel = (findF[9] ?? "") != "" ? lower(findF[9]) : "w-" + lower((findF[11] ?? "") != "" ? findF[11] : findQ)
           follow = sel != null
           lookLat = clamp(num(findF[2], 0), -85, 85)
           lookLon = num(findF[3], 0)
@@ -841,7 +842,7 @@ face "sky.net" {
         waitAp = findF[7] ?? ""
         waitCall = (findF[11] ?? "") != "" ? upper(findF[11]) : upper(findQ)
         waitDst = findF[12] ?? ""
-        waitG = (findF[9] ?? "") == "" ? null : {id: lower(findF[9]), call: (findF[11] ?? "") != "" ? findF[11] : findQ, reg: findF[6] ?? "", type: findF[8] ?? "", la: num(findF[2], 0), lo: num(findF[3], 0), trk: num(findF[10], 0), dest: findF[12] ?? ""}
+        waitG = {id: (findF[9] ?? "") != "" ? lower(findF[9]) : "w-" + lower((findF[11] ?? "") != "" ? findF[11] : findQ), call: (findF[11] ?? "") != "" ? findF[11] : findQ, reg: findF[6] ?? "", type: findF[8] ?? "", la: num(findF[2], 0), lo: num(findF[3], 0), trk: num(findF[10], 0), dest: findF[12] ?? ""}
         searchOpen = false
       } else if waitQ != findQ {
         waitQ = ""
@@ -2026,7 +2027,7 @@ face "sky.net" {
           background: alpha(background, 0.85)
           radius: 2 * corners
           Text { text: "🛫"; style: small }
-          Text { text: tkoOn ? "${waitQ} in the air since ${fmtTime(tko.at, "HH:mm")} (estimated, offline) · tap it on the map" : lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : waitG == null ? "${waitQ} isn't flying yet" + (waitAp != "" ? " · waiting at ${waitAp}" : "") + " · followed as soon as it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: tkoOn ? "${waitQ} in the air since ${fmtTime(tko.at, "HH:mm")} (estimated, offline) · tap it on the map" : lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : waitG == null || startsWith(waitG.id, "w-") ? "${waitQ} isn't flying yet" + (waitAp != "" ? " · waiting at ${waitAp}" : "") + " · followed as soon as it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
           // On board at the gate, offline in the air soon: a tap at take-off flies it by the clock from then on.
           if !tkoOn && len(wR) == 5 {
             Text { text: "🛫 taking off now"; style: small; font: mono; color: background; background: "#ffd400"; padding: [6, 4]; radius: 2 * corners; onTap: { tko = {call: waitCall, at: clk}; sel = waitG != null ? waitG.id : "tko-" + lower(waitCall); follow = true; cardOff = false } }
@@ -2076,7 +2077,7 @@ face "sky.net" {
   source route = http(sel == null || selP == null || selP.call == upper(sel) || cR != null ? null : "https://api.adsbdb.com/v0/callsign/${enc(selP.call)}") timeout 10s json status
   on route { if value.ok && value.out.response.flightroute != null { routes = set(len(keys(routes)) > 300 ? {} : routes, upper(value.out.response.flightroute.callsign ?? ""), value.out.response.flightroute) } }
   let cA = sel == null ? null : get(crafts, sel, null)
-  source craft = http(sel == null || cA != null ? null : "https://api.adsbdb.com/v0/aircraft/${enc(sel)}") timeout 10s json status
+  source craft = http(sel == null || startsWith(sel, "w-") || startsWith(sel, "tko-") || cA != null ? null : "https://api.adsbdb.com/v0/aircraft/${enc(sel)}") timeout 10s json status
   on craft { if value.ok && value.out.response.aircraft != null { crafts = set(len(keys(crafts)) > 300 ? {} : crafts, lower(value.out.response.aircraft.mode_s ?? ""), value.out.response.aircraft) } }
   let fr = cR ?? (selP != null && route.ok && upper(route.out.response.flightroute.callsign ?? "") == selP.call ? route.out.response.flightroute : null)
   let ac = cA ?? (sel != null && craft.ok && lower(craft.out.response.aircraft.mode_s ?? "") == sel ? craft.out.response.aircraft : null)
@@ -2145,7 +2146,10 @@ face "sky.net" {
         Row {
           gap: 8
           align: center
-          Text { text: landed ? "🛬 landed at ${lastLeg.dest} · followed again when it takes off" : "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
+          Text { text: landed ? "🛬 landed at ${lastLeg.dest} · followed again when it takes off" : startsWith(p.id, "w-") ? "🛫 not seen yet · waiting at ${waitAp} · followed as soon as it takes off" : "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
+          if !tkoOn && len(wR) == 5 && !landed {
+            Text { text: "🛫 taking off now"; style: small; font: mono; color: background; background: "#ffd400"; padding: [6, 4]; radius: 2 * corners; onTap: { tko = {call: waitCall, at: clk}; follow = true } }
+          }
           Text { text: "stop"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: { waitQ = ""; sel = null; follow = false } }
         }
       }
@@ -2244,7 +2248,7 @@ face "sky.net" {
       if p.ago > 120 {
         Text { text: "estimated · last seen ${round(p.ago / 60)} min ago" + (p.dest != "" ? " · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to ${p.guess ? "≈ " : ""}${p.dest}" : ""); style: small; font: mono; color: yellow; maxLines: 1 }
       }
-      Text { text: "open on adsb.lol ↗"; style: small; font: mono; color: accent; onTap: url("https://globe.adsb.lol/?icao=${enc(p.id)}") }
+      if !startsWith(p.id, "w-") && !startsWith(p.id, "tko-") { Text { text: "open on adsb.lol ↗"; style: small; font: mono; color: accent; onTap: url("https://globe.adsb.lol/?icao=${enc(p.id)}") } }
     }
   }
 }
