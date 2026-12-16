@@ -906,12 +906,11 @@ face "sky.net" {
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
   // Another plane chosen: its card opens, even if the last one was put away (✕ or details while following).
-  on sel { cardOff = false }
+  on sel { cardOff = false; if value == null && waitQ == "" { focusOn = false } }
   on follow {
     pan = false
     cardOff = false
     if !value { anchor = null }
-    if !value && resumed && waitQ == "" { focusOn = false }
     if !value && resumed && !findGo && !findBusy { followQ = "" }
   }
   let loading = stLoad || (findGo && sel != null && selP == null) || (searchOpen && findBusy) || (sugOn && len(trim(findT)) >= 2 && sugR == null)
@@ -1334,7 +1333,9 @@ face "sky.net" {
   // The nearest planes, and always the one selected: a followed plane far down the list (an older saved one) used to vanish.
   // Focus (its button, while following): only the followed plane is drawn, no other planes, trails or bubbles, so
   // zooming out shows its whole way to where it lands and draws far less.
-  let focus = focusOn && (fG || (waitQ != "" && selP == null))
+  // Focus and follow are separate: focus draws only the chosen plane (or the flight waited for), whether or not
+  // the camera follows it; follow moves the camera with it. Unfollowing keeps focus; focus ends with no plane chosen.
+  let focus = focusOn && (selP != null || waitQ != "")
   let airL = pMode == "bub" || focus ? [] : planes.take(airCap)
   let airM = (airL + (selP != null && (pMode != "bub" || focus) && !any(airL, p => p.id == sel) ? [selP] : []) + (gP != null && pMode != "bub" && !any(airL, p => p.id == gP.id) && (selP == null || selP.id != gP.id) ? [gP] : [])).map(p => {
     p: p,
@@ -2176,7 +2177,7 @@ face "sky.net" {
         }
         Box { onTap: { follow = !follow; if follow && dist > 300 { dist = 120 } }; Chip { label: follow ? "following" : "follow"; on: follow } }
         // Focus follows too, and draws only this plane and its way: zoom out to see it to where it lands.
-        Box { onTap: { focusOn = !(focusOn && follow); if focusOn { follow = true; pan = false } }; Chip { label: "focus"; on: focusOn && follow } }
+        Box { onTap: { focusOn = !focusOn; if focusOn { follow = true; pan = false } }; Chip { label: "focus"; on: focusOn } }
         if pan && follow { Box { onTap: { pan = false; lookLat = selP.la; lookLon = selP.lo }; Chip { label: "⌖" } } }
       }
       if get(p, "tko", false) {
