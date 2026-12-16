@@ -842,7 +842,8 @@ face "sky.net" {
           follow = sel != null
           lookLat = clamp(num(findF[2], 0), -85, 85)
           lookLon = num(findF[3], 0)
-          if dist > 300 || dist < 200 { dist = 300 }
+          // At the gate, close in: focus hides the other planes, so the busy airport around it costs nothing to draw.
+          dist = 60
           // Waiting at the gate: in focus, only it (or its airport) on the map, no other planes.
           focusOn = true
           cardOff = false
@@ -877,6 +878,8 @@ face "sky.net" {
   """
   source waitRt = cmd(waitQ == "" || waitCall == "" ? "true" : "bash -c ${sh(WRT)} sky3d ${sh(waitCall)} ${sh(waitAp)}") every 60s timeout 5s
   let wR = words(trim(waitRt ?? ""))
+  // The leg's length from departure to destination, known before take-off (the card's line for a plane at the gate).
+  let wLen = len(wR) != 5 ? 0 : acos(clamp(sin(rad(num(wR[0], 0))) * sin(rad(num(wR[2], 0))) + cos(rad(num(wR[0], 0))) * cos(rad(num(wR[2], 0))) * cos(rad(num(wR[3], 0) - num(wR[1], 0))), -1, 1)) * 6371
   let tkoOn = tko != null && waitQ != "" && tko.call == waitCall && len(wR) == 5
   // Its own route's cruise speed, learned from earlier downloads (speeds.tsv: this flight number on this leg, else
   // any flight on it), so a flight flown by the clock keeps the time the route really takes, winds included.
@@ -920,9 +923,12 @@ face "sky.net" {
   let fe = flyAt == tick ? clamp(flyT, 0, tstep + 2) : clamp(clk - tick, 0, tstep + 2)
   let fG = follow && selP != null
   let landed = selP != null && get(selP, "gnd", false) && lastLeg != null && lastLeg.id == selP.id && (waitAp == "" || waitAp == lastLeg.dest)
+  // With its card open, the followed plane is shown above the card rather than in the middle behind it: the
+  // camera aims a fifth of its distance short of the plane (toward the viewer), so the plane sits higher up.
+  let cUp = fG && !cardOff && dist < 3000 ? 0.2 * dist : 0
   let fSpd = !fG ? 0 : selP.toGo > 0 || selP.ago < 1200 ? selP.kt * 0.000514444 : 0
-  let vLat = fG ? tLat + cos(rad(selP.mvh)) * fSpd * fe / 111.2 : tLat
-  let vLon = fG ? tLon + sin(rad(selP.mvh)) * fSpd * fe / (111.32 * max(cos(rad(tLat)), 0.1)) : tLon
+  let vLat = (fG ? tLat + cos(rad(selP.mvh)) * fSpd * fe / 111.2 : tLat) - cos(rad(yaw)) * cUp / 111.2
+  let vLon = (fG ? tLon + sin(rad(selP.mvh)) * fSpd * fe / (111.32 * max(cos(rad(tLat)), 0.1)) : tLon) - sin(rad(yaw)) * cUp / (111.32 * max(cos(rad(tLat)), 0.1))
   state fcam = null
   let elev = dist > 7000 ? 89.9 : dist < 600 ? tilt : tilt + (89.9 - tilt) * (dist - 600) / 6400
   let cU = [cos(rad(vLat)) * sin(rad(vLon)), sin(rad(vLat)), cos(rad(vLat)) * cos(rad(vLon))]
@@ -2148,30 +2154,30 @@ face "sky.net" {
       border: 1
       borderColor: alpha(accent, 0.5)
 
+      // Who it is and ✕ on top, the buttons on their own row under it, so none of them is squeezed thin.
+      Row {
+        gap: 10
+        align: center
+        Text { text: p.call; style: title; font: mono; color: accent; maxLines: 1 }
+        Text { text: lower(fr.airline.name ?? ac.registered_owner ?? ""); style: small; font: mono; color: muted; maxLines: 1; weight: 1 }
+        Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { if follow { cardOff = true } else { sel = null } } }
+      }
       Row {
         gap: 8
         align: center
-        Column {
-          gap: 0
+        // On this flight: ◎ location then means this plane (the phone gets no location fix in the air, offline).
+        Row {
           weight: 1
-          Row {
-            gap: 10
-            align: center
-            Text { text: p.call; style: title; font: mono; color: accent; maxLines: 1 }
-            // On this flight: ◎ location then means this plane (the phone gets no location fix in the air, offline).
-            Box {
-              onTap: onboard = onboard != null && onboard.id == p.id ? null : {id: p.id, call: p.call, at: clk}
-              Text { text: onboard != null && onboard.id == p.id ? "✓ I'm on it" : "✈ I'm on this flight"; style: small; font: mono; padding: [6, 4]; radius: 2 * corners; color: onboard != null && onboard.id == p.id ? background : "#ffd400"; background: onboard != null && onboard.id == p.id ? "#ffd400" : alpha("#ffd400", 0.14) }
-            }
-            Box { weight: 1 }
+          Box {
+            onTap: onboard = onboard != null && onboard.id == p.id ? null : {id: p.id, call: p.call, at: clk}
+            Text { text: onboard != null && onboard.id == p.id ? "✓ I'm on it" : "✈ I'm on this flight"; style: small; font: mono; maxLines: 1; padding: [6, 4]; radius: 2 * corners; color: onboard != null && onboard.id == p.id ? background : "#ffd400"; background: onboard != null && onboard.id == p.id ? "#ffd400" : alpha("#ffd400", 0.14) }
           }
-          Text { text: lower(fr.airline.name ?? ac.registered_owner ?? "—"); style: small; font: mono; color: muted; maxLines: 1 }
+          Box { weight: 1 }
         }
         Box { onTap: { follow = !follow; if follow && dist > 300 { dist = 120 } }; Chip { label: follow ? "following" : "follow"; on: follow } }
         // Focus follows too, and draws only this plane and its way: zoom out to see it to where it lands.
         Box { onTap: { focusOn = !(focusOn && follow); if focusOn { follow = true; pan = false } }; Chip { label: "focus"; on: focusOn && follow } }
-        if pan && follow { Box { onTap: { pan = false; lookLat = selP.la; lookLon = selP.lo }; Chip { label: "⌖ plane" } } }
-        Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { if follow { cardOff = true } else { sel = null } } }
+        if pan && follow { Box { onTap: { pan = false; lookLat = selP.la; lookLon = selP.lo }; Chip { label: "⌖" } } }
       }
       if get(p, "tko", false) {
         Row {
@@ -2220,7 +2226,7 @@ face "sky.net" {
             Text { text: lower(cDcity != "" ? cDcity : cDname); style: small; font: mono; color: muted; align: end; maxLines: 1 }
           }
         }
-        Text { text: landed ? "landed" : get(p, "gnd", false) ? fmtNum(cTot > 1 ? cTot / (imp ? 1.609344 : 1) : 0) + (imp ? " mi" : " km") : (cEta > clk ? (cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m · " : "${max(round((cEta - clk) / 60), 1)} min · ") : "") + (imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km") + " left"; style: small; font: mono; color: muted; align: center; maxLines: 1 }
+        Text { text: landed ? "landed" : get(p, "gnd", false) ? (cTot > 1 || wLen > 1 ? fmtNum((cTot > 1 ? cTot : wLen) / (imp ? 1.609344 : 1)) + (imp ? " mi" : " km") : "") : (cEta > clk ? (cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m · " : "${max(round((cEta - clk) / 60), 1)} min · ") : "") + (imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km") + " left"; style: small; font: mono; color: muted; align: center; maxLines: 1 }
         // Times at each end, in that airport's own time zone (aptz.tsv), and the phone's time with the difference
         // under the arrival, so a flight across zones reads like the boarding pass. ✎ sets the arrival (offline).
         if cEta > 0 || get(p, "B", null) != null {
