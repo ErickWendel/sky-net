@@ -810,6 +810,7 @@ face "sky.net" {
   on findR {
     if findQ != "" && !findBusy && len(findF) >= 3 && findF[0] != "none" && findF[0] != "" {
       sel = lower(findF[0])
+      cardOff = false
       follow = true
       lookLat = clamp(num(findF[1], 0), -85, 85)
       lookLon = num(findF[2], 0)
@@ -836,6 +837,7 @@ face "sky.net" {
           if dist > 300 || dist < 200 { dist = 300 }
           // Waiting at the gate: in focus, only it (or its airport) on the map, no other planes.
           focusOn = true
+          cardOff = false
         }
         waitQ = findQ
         if findN != reN { recent = ([upper(findQ)] + recent.filter(r => r != upper(findQ))).take(6) }
@@ -881,6 +883,8 @@ face "sky.net" {
   let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
+  // Another plane chosen: its card opens, even if the last one was put away (✕ or details while following).
+  on sel { cardOff = false }
   on follow {
     pan = false
     cardOff = false
@@ -1400,6 +1404,7 @@ face "sky.net" {
       dist = bLv == "A" ? 3500 : 1100
     } else if h != null && h.d < 44 * 44 {
       sel = h.id
+      cardOff = false
     } else if !fG {
       sel = null
       follow = false
