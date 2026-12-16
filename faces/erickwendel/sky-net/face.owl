@@ -742,6 +742,11 @@ face "sky.net" {
   state waitAt = 0 persist
   // Where that plane stands, to draw it there (in magenta) and show its card on a tap: {id, call, reg, type, la, lo, trk}.
   state waitG = null persist
+  // The waiting flight's call sign and where it goes (from the search's answer), and "taking off now" ({call, at}):
+  // from that tap the plane is flown along its route by the clock, offline: no sensor here tells a take-off.
+  state waitCall = "" persist
+  state waitDst = "" persist
+  state tko = null persist
   // The flight being followed (call sign, else hex), kept over a restart: a cold start searches it again, so it
   // is followed from where it is now, not from where it was. "" when not following (a drag, ✕, home… end it).
   state followQ = "" persist
@@ -806,6 +811,7 @@ face "sky.net" {
       findGo = true
       searchOpen = false
       waitQ = ""
+      tko = null
       followQ = upper(findQ)
       recent = ([upper(findQ)] + recent.filter(r => r != upper(findQ))).take(6)
     }
@@ -825,6 +831,8 @@ face "sky.net" {
         waitQ = findQ
         if findN != reN { recent = ([upper(findQ)] + recent.filter(r => r != upper(findQ))).take(6) }
         waitAp = findF[7] ?? ""
+        waitCall = (findF[11] ?? "") != "" ? upper(findF[11]) : upper(findQ)
+        waitDst = findF[12] ?? ""
         waitG = (findF[9] ?? "") == "" ? null : {id: lower(findF[9]), call: (findF[11] ?? "") != "" ? findF[11] : findQ, reg: findF[6] ?? "", type: findF[8] ?? "", la: num(findF[2], 0), lo: num(findF[3], 0), trk: num(findF[10], 0), dest: findF[12] ?? ""}
         searchOpen = false
       } else if waitQ != findQ {
@@ -841,7 +849,26 @@ face "sky.net" {
   on sel { if findGo && value != lower(findF[0] ?? "") { findGo = false } }
 
   // The searched plane waiting on the ground, as a plane that stands still (gnd), until it is found flying.
-  let gP = waitQ == "" || waitG == null ? null : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
+  // "Taking off now": the waiting plane's route from the saved routes (its airport's spot and the next one's,
+  // olat olon dlat dlon dcode), then where it should be by the clock: climbing at about 280 kt for 20 minutes,
+  // then 460 kt at 35,000 ft, down over the last 200 km. A real sighting (the minute's re-check) replaces it.
+  let WRT = """
+    awk -F'|' -v c="$1" -v at="$2" '$1 == c { for (k = 2; k + 5 <= NF; k += 3) if (at == "" || $(k + 2) == at) { print $k, $(k + 1), $(k + 3), $(k + 4), $(k + 5); exit } }' ~/.cache/sky3d/routes2.tsv
+  """
+  source waitRt = cmd(waitQ == "" || waitCall == "" ? "true" : "bash -c ${sh(WRT)} sky3d ${sh(waitCall)} ${sh(waitAp)}") every 60s timeout 5s
+  let wR = words(trim(waitRt ?? ""))
+  let tkoOn = tko != null && waitQ != "" && tko.call == waitCall && len(wR) == 5
+  let tO = !tkoOn ? null : [cos(rad(num(wR[0], 0))) * sin(rad(num(wR[1], 0))), sin(rad(num(wR[0], 0))), cos(rad(num(wR[0], 0))) * cos(rad(num(wR[1], 0)))]
+  let tB = !tkoOn ? null : [cos(rad(num(wR[2], 0))) * sin(rad(num(wR[3], 0))), sin(rad(num(wR[2], 0))), cos(rad(num(wR[2], 0))) * cos(rad(num(wR[3], 0)))]
+  let tOm = !tkoOn ? 0 : acos(clamp(dot(tO, tB), -1, 1))
+  let tD = tOm * 6371
+  let tT = !tkoOn ? 0 : max(clk - tko.at, 0)
+  let tDd = min(tT < 1200 ? 0.144 * tT : 172.8 + 0.2366 * (tT - 1200), tD)
+  let tF = tD > 1 ? tDd / tD : 0
+  let tPu = !tkoOn ? null : tOm < 0.0001 ? tO : range(3).map(i => (sin((1 - tF) * tOm) * tO[i] + sin(tF * tOm) * tB[i]) / sin(tOm))
+  let tTrk = !tkoOn || tF >= 1 ? 0 : deg(atan2(tB[0] * tPu[2] - tB[2] * tPu[0], tB[1] - tPu[1] * dot(tB, tPu)))
+  let tAlt = !tkoOn ? 0 : min(tT < 1200 ? 35000 * tT / 1200 : 35000, max(tD - tDd, 0) / 200 * 35000)
+  let gP = waitQ == "" || (waitG == null && !tkoOn) ? null : tkoOn ? {id: waitG != null ? waitG.id : "tko-" + lower(waitCall), call: waitCall, reg: waitG != null ? waitG.reg : "", type: waitG != null ? waitG.type : "", kt: tDd >= tD ? 0 : tT < 1200 ? 280 : 460, vs: 0, squawk: "", dest: wR[4], orig: waitAp, guess: false, ago: 0, toGo: max(tD - tDd, 0), la: deg(asin(clamp(tPu[1], -1, 1))), lo: deg(atan2(tPu[0], tPu[2])), altFt: tAlt, track: tTrk, mvh: tTrk, B: tB, O: tO, tko: true} : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
   let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
@@ -1959,7 +1986,7 @@ face "sky.net" {
             }
             // Where the phone is now (not a typed city), with the planes saved around it: they show offline too.
             // On a flight (onboard): that plane, followed (searched for when it is not loaded). Else the phone's own spot.
-            Box { onTap: { if onboard != null && any(planes, q => q.id == onboard.id) { sel = onboard.id; follow = true; dist = 600; tilt = 32 } else if onboard != null { findQ = onboard.call; findN = findN + 1; findGo = false } else { lookLat = here != null && here.available && here.lat != null ? here.lat : null; lookLon = here != null && here.available && here.lat != null ? here.lon : null; follow = false; sel = null; dist = 600; tilt = 32; yaw = 0 } }; SideBtn { icon: "◎"; cap: "location"; on: onboard != null } }
+            Box { onTap: { if onboard != null && (any(planes, q => q.id == onboard.id) || (gP != null && gP.id == onboard.id)) { sel = onboard.id; follow = true; dist = 600; tilt = 32 } else if onboard != null { findQ = onboard.call; findN = findN + 1; findGo = false } else { lookLat = here != null && here.available && here.lat != null ? here.lat : null; lookLon = here != null && here.available && here.lat != null ? here.lon : null; follow = false; sel = null; dist = 600; tilt = 32; yaw = 0 } }; SideBtn { icon: "◎"; cap: "location"; on: onboard != null } }
             if selP == null {
               Box { onTap: { follow = false; dist = 22000 }; SideBtn { icon: "◯"; cap: "globe"; on: dist > 7000 } }
             }
@@ -1991,8 +2018,12 @@ face "sky.net" {
           background: alpha(background, 0.85)
           radius: 2 * corners
           Text { text: "🛫"; style: small }
-          Text { text: lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : waitG == null ? "${waitQ} isn't flying yet" + (waitAp != "" ? " · waiting at ${waitAp}" : "") + " · followed as soon as it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
-          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
+          Text { text: tkoOn ? "${waitQ} in the air since ${fmtTime(tko.at, "HH:mm")} (estimated, offline) · tap it on the map" : lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : waitG == null ? "${waitQ} isn't flying yet" + (waitAp != "" ? " · waiting at ${waitAp}" : "") + " · followed as soon as it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          // On board at the gate, offline in the air soon: a tap at take-off flies it by the clock from then on.
+          if !tkoOn && len(wR) == 5 {
+            Text { text: "🛫 taking off now"; style: small; font: mono; color: background; background: "#ffd400"; padding: [6, 4]; radius: 2 * corners; onTap: { tko = {call: waitCall, at: clk}; sel = waitG != null ? waitG.id : "tko-" + lower(waitCall); follow = true; cardOff = false } }
+          }
+          Text { text: "✕"; color: accent; padding: [6, 2]; onTap: { waitQ = ""; tko = null } }
         }
       }
       if selP != null && !(fG && cardOff) {
@@ -2093,6 +2124,14 @@ face "sky.net" {
         Box { onTap: { focusOn = !(focusOn && follow); if focusOn { follow = true; pan = false } }; Chip { label: "focus"; on: focusOn && follow } }
         if pan && follow { Box { onTap: { pan = false; lookLat = selP.la; lookLon = selP.lo }; Chip { label: "⌖ plane" } } }
         Text { text: "✕"; padding: [10, 6]; color: accent; onTap: { if follow { cardOff = true } else { sel = null } } }
+      }
+      if get(p, "tko", false) {
+        Row {
+          gap: 8
+          align: center
+          Text { text: "🛫 took off ${fmtTime(tko.at, "HH:mm")} · position estimated by the clock (no live data) · the real plane replaces it when seen"; style: small; font: mono; color: "#ffd400"; weight: 1; maxLines: 3 }
+          Text { text: "undo"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: tko = null }
+        }
       }
       if get(p, "gnd", false) {
         Row {
