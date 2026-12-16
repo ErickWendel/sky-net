@@ -667,6 +667,8 @@ face "sky.net" {
         bt = $12; b = $1 "|" sprintf("%.5f", atan2(y, sqrt(x * x + z * z)) / P) "|" sprintf("%.5f", atan2(x, z) / P) "|" $2 "|" $4 "|" $3 "|" $16 "|" $15 }
       END { if (b != "") print b }' "$d/pool.txt" "$d/world/joined.txt" 2>/dev/null; }
     say() { log "$q" "$1 ($(( $(date +%s) - t0 )) s)"; echo "$1"; exit 0; }
+    # Seen parked by an earlier search in the last 12 hours (ground.txt), newest copy.
+    gnd() { awk -F'|' -v now="$(date +%s)" -v a="$q" -v b="$qq" -v c="$icao" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == a || toupper($2) == b || (c != "" && toupper($2) == c) || toupper($4) == a || r == b || toupper($1) == b) && $9 >= now - 43200 { l = $0 } END { if (l != "") print l }' "$d/ground.txt" 2>/dev/null; }
     # Nothing to look for: answered at once (an empty q used to match any saved plane with no registration).
     qq=$(printf %s "$q" | tr -d -); [ -n "$qq" ] || say "none|$q|||$tag|"
     # Where call sign $1 flies next from airport $2, by its kept route (routes2.tsv): the leg that leaves there.
@@ -699,8 +701,19 @@ face "sky.net" {
     printf %s "$qq" | grep -qE '^[0-9A-F]{6}$' && { ask "a$i-h" "https://api.adsb.lol/v2/hex/$(printf %s "$qq" | tr A-F a-f)" & }
     ( j=0; for k in $(for c in $cnames; do echo "callsign/$c"; done; for c in $rnames; do echo "registration/$c"; done); do [ $j -gt 0 ] && sleep 1.1; ask "b$j" "https://opendata.adsb.fi/api/v2/$k"; j=$((j + 1)); done ) &
     wait
+    # Offline and not seen flying: waited for at the gate like online, from what the phone kept: a plane a search
+    # saw parked (ground.txt), else the flight's saved route (routes2.tsv), so AA963 is found in airplane mode too.
+    offwait() {
+      local gl rr c la lo at h t rg trk
+      gl=$(gnd)
+      if [ -n "$gl" ]; then IFS='|' read -r h c t rg la lo trk at _ <<< "$gl"; say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t|$h|$trk|$c|$(leg "$c" "$at")"; fi
+      for c in $cnames; do rr=$(awk -F'|' -v c="$c" '$1 == c && $2 != "-" && NF >= 7 { sub(/^[^|]*[|]/, ""); print; exit }' "$d/routes2.tsv" 2>/dev/null); [ -n "$rr" ] && break; done
+      [ -n "$rr" ] || return 0
+      IFS='|' read -r la lo at _ <<< "$rr"
+      say "none|$q|$la|$lo|$tag|ground||$at|||0|$c|$(leg "$c" "$at")"
+    }
     # Offline: no server answered at all.
-    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || { r=$(old "$q"); [ -z "$r" ] && [ -n "$icao" ] && r=$(old "$icao"); [ -z "$r" ] && [ "$qq" != "$q" ] && r=$(old "$qq"); [ -n "$r" ] && out "$r" saved; say "none|$q|||$tag|off"; }
+    grep -qv '^000$' "$tmp"/*.code 2>/dev/null || { r=$(old "$q"); [ -z "$r" ] && [ -n "$icao" ] && r=$(old "$icao"); [ -z "$r" ] && [ "$qq" != "$q" ] && r=$(old "$qq"); [ -n "$r" ] && out "$r" saved; offwait; say "none|$q|||$tag|off"; }
     # The freshest position among the answers, as the line the area download makes; then its route, and into the
     # saved planes (pool.txt), so the area around it shows it and it can be followed even if adsb.lol has not got it.
     for f in "$tmp"/*.json; do jq -c '.ac[]?' "$f" 2>/dev/null; done | jq -rs --argjson now "$(date +%s)" '[.[] | select(.lat != null and .lon != null)] | sort_by(.seen_pos // 99) | .[0] | select(. != null)
@@ -708,7 +721,7 @@ face "sky.net" {
     # Not sending now, but a search found it on the ground in the last 12 hours (ground.txt): parked planes often go
     # quiet, so it is waited for where it was last seen.
     if [ ! -s "$tmp/one" ]; then
-      gl=$(awk -F'|' -v now="$(date +%s)" -v a="$q" -v b="$qq" -v c="$icao" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == a || toupper($2) == b || (c != "" && toupper($2) == c) || toupper($4) == a || r == b || toupper($1) == b) && $9 >= now - 43200 { l = $0 } END { if (l != "") print l }' "$d/ground.txt" 2>/dev/null)
+      gl=$(gnd)
       # Not seen at all (before departure, or out of the receivers' reach): its route says where it leaves from,
       # and it is waited for there like a parked plane (no hex: nothing drawn, re-checked every minute).
       if [ -z "$gl" ]; then
