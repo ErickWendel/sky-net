@@ -2119,10 +2119,25 @@ face "sky.net" {
   let cDcity = frOk && !landed ? fr.destination.municipality ?? "" : cDr != null ? cDr[1] : ""
   let cOname = frOk && !landed ? fr.origin.name ?? "" : cOr != null ? cOr[2] : ""
   let cDname = frOk && !landed ? fr.destination.name ?? "" : cDr != null ? cDr[2] : ""
+  // Each airport's time zone (aptz.tsv: code|zone, IATA and ICAO, from OpenFlights' airports, fetched once and
+  // kept), so the card shows departure and arrival times as each airport's clocks show them, offline too.
+  let TZS = """
+    f=$HOME/.cache/sky3d/aptz.tsv
+    if [ ! -s "$f" ]; then
+      curl -sf -m 30 https://raw.githubusercontent.com/jpatokal/openflights/master/data/airports.dat | awk -F, '{ gsub(/"/, ""); n = NF; z = $(n - 2); if (z ~ /\//) { if ($(n - 9) ~ /^[A-Z0-9][A-Z0-9][A-Z0-9]$/) print $(n - 9) "|" z; if ($(n - 8) ~ /^[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]$/) print $(n - 8) "|" z } }' > "$f.$$" && [ -s "$f.$$" ] && mv "$f.$$" "$f"; rm -f "$f.$$"
+    fi
+    awk -F'|' -v o="$1" -v t="$2" '$1 == o && a == "" { a = $2 } $1 == t && b == "" { b = $2 } END { print a "|" b }' "$f" 2>/dev/null
+  """
+  source tzR = cmd(cOc == "" && cDc == "" ? "true" : "bash -c ${sh(GATE + TZS)} sky3d ${sh(cOc)} ${sh(cDc)}") timeout 40s
+  let tzP = split(trim(tzR ?? ""), "|")
+  let cOtz = len(tzP) == 2 && tzP[0] != "" ? tzP[0] : null
+  let cDtz = len(tzP) == 2 && tzP[1] != "" ? tzP[1] : null
   // How much of the way is flown: the great circle from departure to destination against what is left.
   let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
   let cProg = landed ? 1 : selP != null && get(selP, "gnd", false) ? 0 : cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
   let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP != null && get(selP, "tko", false) && tkoOn ? tko.at + (tD <= 172.8 ? tD / 0.144 : 1200 + (tD - 172.8) / cKm) : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
+  // The arrival airport's clock against the phone's, in minutes (−180 for São Paulo seen from Dallas… +180).
+  let cDiff = cEta <= 0 || cDtz == null ? 0 : ((num(fmtTime(cEta, "H", cDtz), 0) * 60 + num(fmtTime(cEta, "m", cDtz), 0) - num(fmtTime(cEta, "H"), 0) * 60 - num(fmtTime(cEta, "m"), 0)) % 1440 + 2160) % 1440 - 720
 
   component PlaneCard(p) {
     Column {
@@ -2162,7 +2177,7 @@ face "sky.net" {
         Row {
           gap: 8
           align: center
-          Text { text: "🛫 took off ${fmtTime(tko.at, "HH:mm")} · position estimated by the clock at ${cKt} kt${len(wK) == 3 ? (wK[2] == "flight" ? " (this flight, learned from ${wK[1]} sightings)" : " (this route, learned from ${wK[1]} sightings)") : ""} · the real plane replaces it when seen"; style: small; font: mono; color: "#ffd400"; weight: 1; maxLines: 4 }
+          Text { text: "🛫 estimated by the clock · ${cKt} kt${len(wK) == 3 ? " (${wK[2] == "flight" ? "this flight" : "this route"}, ${wK[1]} seen)" : ""}"; style: small; font: mono; color: "#ffd400"; weight: 1; maxLines: 2 }
           Text { text: "undo"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: tko = null }
         }
       }
@@ -2170,7 +2185,7 @@ face "sky.net" {
         Row {
           gap: 8
           align: center
-          Text { text: landed ? "🛬 landed at ${lastLeg.dest} · followed again when it takes off" : startsWith(p.id, "w-") ? "🛫 not seen yet · waiting at ${waitAp} · followed as soon as it takes off" : "🛫 on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " · followed as soon as it takes off"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
+          Text { text: landed ? "🛬 landed · followed when it flies again" : startsWith(p.id, "w-") ? "🛫 not seen yet · at the gate" : "🛫 at the gate"; style: small; font: mono; color: magenta; weight: 1; maxLines: 2 }
           if !tkoOn && len(wR) == 5 && !landed {
             Text { text: "🛫 taking off now"; style: small; font: mono; color: background; background: "#ffd400"; padding: [6, 4]; radius: 2 * corners; onTap: { tko = {call: waitCall, at: clk}; follow = true } }
           }
@@ -2187,42 +2202,57 @@ face "sky.net" {
           align: center
           Column {
             gap: 0
-            weight: 1
             Text { text: cOc; style: title; font: mono; maxLines: 1 }
-            Text { text: lower(cOcity); style: label; font: mono; color: muted; maxLines: 1 }
-            Text { text: lower(cOname); style: small; font: mono; color: alpha(muted, 0.8); maxLines: 2 }
+            Text { text: lower(cOcity != "" ? cOcity : cOname); style: small; font: mono; color: muted; maxLines: 1 }
           }
           Canvas {
             weight: 1
-            height: 26
-            line(4, 13, width - 4, 13, stroke: alpha(accent, 0.25), width: 2, cap: round)
-            line(4, 13, 4 + (width - 8) * cProg, 13, stroke: accent, width: 3, cap: round)
-            circle(4, 13, 3.5, fill: accent)
-            circle(width - 4, 13, 3.5, stroke: accent, width: 1.5)
-            text("✈", clamp(4 + (width - 8) * cProg, 10, width - 10), 13, size: 15, color: accent, align: "center")
+            height: 22
+            line(4, 11, width - 4, 11, stroke: alpha(accent, 0.25), width: 2, cap: round)
+            line(4, 11, 4 + (width - 8) * cProg, 11, stroke: accent, width: 3, cap: round)
+            circle(4, 11, 3.5, fill: accent)
+            circle(width - 4, 11, 3.5, stroke: accent, width: 1.5)
+            text("✈", clamp(4 + (width - 8) * cProg, 10, width - 10), 11, size: 15, color: accent, align: "center")
           }
           Column {
             gap: 0
-            weight: 1
             Text { text: cDc; style: title; font: mono; align: end; maxLines: 1 }
-            Text { text: lower(cDcity); style: label; font: mono; color: muted; align: end; maxLines: 1 }
-            Text { text: lower(cDname); style: small; font: mono; color: alpha(muted, 0.8); align: end; maxLines: 2 }
+            Text { text: lower(cDcity != "" ? cDcity : cDname); style: small; font: mono; color: muted; align: end; maxLines: 1 }
           }
         }
+        Text { text: landed ? "landed" : get(p, "gnd", false) ? fmtNum(cTot > 1 ? cTot / (imp ? 1.609344 : 1) : 0) + (imp ? " mi" : " km") : (cEta > clk ? (cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m · " : "${max(round((cEta - clk) / 60), 1)} min · ") : "") + (imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km") + " left"; style: small; font: mono; color: muted; align: center; maxLines: 1 }
+        // Times at each end, in that airport's own time zone (aptz.tsv), and the phone's time with the difference
+        // under the arrival, so a flight across zones reads like the boarding pass. ✎ sets the arrival (offline).
         if cEta > 0 || get(p, "B", null) != null {
           Row {
             gap: 8
-            align: center
-            Text { text: cEta <= 0 ? "when it lands: unknown at this speed" : (etaFix != null && cEta == etaFix.at ? "lands ${fmtTime(cEta, "HH:mm")} (set by you)" : "lands ≈ ${fmtTime(cEta, "HH:mm")} your time") + " · in ${cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m" : "${max(round((cEta - clk) / 60), 1)} min"} · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2; weight: 1 }
-            // The screen in the plane knows better: its arrival time or time left, typed here, works offline.
-            Text { text: "✎"; font: mono; color: accent; padding: [8, 4]; onTap: etaEdit = !etaEdit }
+            align: end
+            Column {
+              gap: 0
+              weight: 1
+              Text { text: get(p, "tko", false) ? "took off" : "local now"; style: small; font: mono; color: muted }
+              Text { text: fmtTime(get(p, "tko", false) ? tko.at : clk, "HH:mm", cOtz); style: label; font: mono; maxLines: 1 }
+            }
+            Column {
+              gap: 0
+              Text { text: landed ? "landed" : etaFix != null && cEta == etaFix.at ? "lands · set by you" : "lands ≈"; style: small; font: mono; color: muted; align: end }
+              Row {
+                gap: 4
+                align: center
+                Text { text: cEta > 0 ? fmtTime(cEta, "HH:mm", cDtz) : "--:--"; style: title; font: mono; color: "#ffd400"; maxLines: 1 }
+                Text { text: "✎"; font: mono; color: accent; padding: [6, 2]; onTap: etaEdit = !etaEdit }
+              }
+              if cEta > 0 && cDtz != null && cDiff != 0 {
+                Text { text: "${fmtTime(cEta, "HH:mm")} your time · ${cDiff > 0 ? "+" : "−"}${abs(cDiff) % 60 == 0 ? "${floor(abs(cDiff) / 60)}h" : "${floor(abs(cDiff) / 60)}h${abs(cDiff) % 60}"}"; style: small; font: mono; color: muted; align: end; maxLines: 1 }
+              }
+            }
           }
           if etaEdit {
             Row {
               gap: 8
               align: center
               Input {
-                placeholder: "21:40 (arrival) or 2h15 (left)"
+                placeholder: cDtz != null ? "arrival ${cDc} time (09:05) or 2h15 left" : "arrival (21:40) or 2h15 left"
                 font: mono
                 weight: 1
                 onSubmit: {
@@ -2231,7 +2261,7 @@ face "sky.net" {
                   let parts = split(replace(replace(replace(v, "+", ""), "h", ":"), "m", ""), ":")
                   let hh = len(parts) > 1 ? num(parts[0], 0) : 0
                   let mm = len(parts) > 1 ? num(parts[1], 0) : num(parts[0], 0)
-                  let nowM = num(fmtTime(clk, "H"), 0) * 60 + num(fmtTime(clk, "m"), 0)
+                  let nowM = num(fmtTime(clk, "H", cDtz), 0) * 60 + num(fmtTime(clk, "m", cDtz), 0)
                   if hh * 60 + mm > 0 || (!dur && len(parts) > 1) {
                     etaFix = {id: p.id, at: dur ? clk + (hh * 60 + mm) * 60 : clk - num(fmtTime(clk, "s"), 0) + (((hh * 60 + mm - nowM) % 1440 + 1440) % 1440) * 60}
                   }
