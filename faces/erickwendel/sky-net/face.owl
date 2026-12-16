@@ -262,6 +262,14 @@ face "sky.net" {
       if [ -n "$wt" ] && [ $(( now2 - wt )) -lt 21600 ] && ls "$d"/world/c/*.txt > /dev/null 2>&1; then
         if [ ! -s "$jw" ] || [ "$d/world/sum.txt" -nt "$jw" ]; then
           cat "$d"/world/c/*.txt | awk -F'|' 'NF >= 12' | awk "$JOIN" "$rt" "$ap" - > "$jw.$$" && mv "$jw.$$" "$jw"; rm -f "$jw.$$"
+          # Learned cruise speeds (speeds.tsv, call|orig|dest|kt|n): each download's cruising planes with a known route
+          # (above 25,000 ft, over 300 kt) averaged in, the last 30 sightings weighing most. "Taking off now" flies a
+          # flight at its own route's speed (winds included) instead of a guess.
+          sp=$d/speeds.tsv; touch "$sp"
+          awk -F'|' 'FILENAME == ARGV[1] { k[$1 "|" $2 "|" $3] = $4; n[$1 "|" $2 "|" $3] = $5; next }
+            $7 > 25000 && $8 > 300 && $8 < 700 && $15 != "" && $16 != "" && $18 == "0" && $2 != "" { x = $2 "|" $16 "|" $15; m = n[x] + 0; if (m > 30) m = 30; k[x] = (k[x] * m + $8) / (m + 1); n[x] = m + 1
+              x = "*|" $16 "|" $15; m = n[x] + 0; if (m > 30) m = 30; k[x] = (k[x] * m + $8) / (m + 1); n[x] = m + 1 }
+            END { for (x in k) printf "%s|%.0f|%d\n", x, k[x], n[x] }' "$sp" "$jw" | tail -30000 > "$sp.$$" && mv "$sp.$$" "$sp"; rm -f "$sp.$$"
         fi
         awk -F'|' -v a="$cla" -v o="$clo" -v r="$R" -v now="$now2" -v maxage=21600 "$EST" "$jw" \
           | awk -F'|' 'FILENAME == ARGV[1] { s[$2] = 1; next } !($2 in s)' "$d/near.$$" - > "$d/near3.$$"; cat "$d/near3.$$" >> "$d/near.$$"; rm -f "$d/near3.$$"
@@ -600,7 +608,7 @@ face "sky.net" {
     .map(a => merge(a, {dt: clamp(tick - a.t0, -60, a.B == null ? 1200 : 43200)}))
     // An arrival time the user typed (etaFix, from the screen in the plane): the plane is put where it lands then,
     // at cruise speed (480 kt), so offline in the air it is where the crew says it is.
-    .map(a => merge(a, {d: etaFix != null && etaFix.id == a.hex && a.B != null && a.dt > 300 ? clamp(a.D - 0.247 * (etaFix.at - tick), 0, a.D) : a.kms * a.dt}))
+    .map(a => merge(a, {d: etaFix != null && etaFix.id == a.hex && a.B != null && a.dt > 300 ? clamp(a.D - (a.kms > 0.17 && a.kms < 0.3 ? a.kms : 0.247) * (etaFix.at - tick), 0, a.D) : a.kms * a.dt}))
     .filter(a => a.B == null || a.D - a.d > 8 || (etaFix != null && etaFix.id == a.hex && a.dt > 300))
     .map(a => merge(a, {
       P: a.B == null ? null : range(3).map(i => (sin((1 - a.d / a.D) * a.om) * a.A[i] + sin(a.d / a.D * a.om) * a.B[i]) / a.so),
@@ -870,17 +878,27 @@ face "sky.net" {
   source waitRt = cmd(waitQ == "" || waitCall == "" ? "true" : "bash -c ${sh(WRT)} sky3d ${sh(waitCall)} ${sh(waitAp)}") every 60s timeout 5s
   let wR = words(trim(waitRt ?? ""))
   let tkoOn = tko != null && waitQ != "" && tko.call == waitCall && len(wR) == 5
+  // Its own route's cruise speed, learned from earlier downloads (speeds.tsv: this flight number on this leg, else
+  // any flight on it), so a flight flown by the clock keeps the time the route really takes, winds included.
+  let WKT = """
+    awk -F'|' -v c="$1" -v o="$2" -v t="$3" '$2 == o && $3 == t { if ($1 == c) { m = $4; mn = $5 } else if ($1 == "*") { a = $4; an = $5 } }
+      END { if (m != "") print m, mn, "flight"; else if (a != "") print a, an, "route" }' ~/.cache/sky3d/speeds.tsv 2>/dev/null
+  """
+  source waitKt = cmd(!tkoOn && !(waitQ != "" && len(wR) == 5) ? "true" : "bash -c ${sh(WKT)} sky3d ${sh(waitCall)} ${sh(waitAp)} ${sh(wR[4])}") every 300s timeout 5s
+  let wK = words(trim(waitKt ?? ""))
+  let cKt = len(wK) == 3 ? clamp(num(wK[0], 480), 380, 560) : 480
+  let cKm = cKt * 0.000514444
   let tO = !tkoOn ? null : [cos(rad(num(wR[0], 0))) * sin(rad(num(wR[1], 0))), sin(rad(num(wR[0], 0))), cos(rad(num(wR[0], 0))) * cos(rad(num(wR[1], 0)))]
   let tB = !tkoOn ? null : [cos(rad(num(wR[2], 0))) * sin(rad(num(wR[3], 0))), sin(rad(num(wR[2], 0))), cos(rad(num(wR[2], 0))) * cos(rad(num(wR[3], 0)))]
   let tOm = !tkoOn ? 0 : acos(clamp(dot(tO, tB), -1, 1))
   let tD = tOm * 6371
   let tT = !tkoOn ? 0 : max(clk - tko.at, 0)
-  let tDd = etaFix != null && tkoOn && etaFix.id == (waitG != null ? waitG.id : "tko-" + lower(waitCall)) ? clamp(tD - 0.247 * (etaFix.at - clk), 0, tD) : min(tT < 1200 ? 0.144 * tT : 172.8 + 0.247 * (tT - 1200), tD)
+  let tDd = etaFix != null && tkoOn && etaFix.id == (waitG != null ? waitG.id : "tko-" + lower(waitCall)) ? clamp(tD - cKm * (etaFix.at - clk), 0, tD) : min(tT < 1200 ? 0.144 * tT : 172.8 + cKm * (tT - 1200), tD)
   let tF = tD > 1 ? tDd / tD : 0
   let tPu = !tkoOn ? null : tOm < 0.0001 ? tO : range(3).map(i => (sin((1 - tF) * tOm) * tO[i] + sin(tF * tOm) * tB[i]) / sin(tOm))
   let tTrk = !tkoOn || tF >= 1 ? 0 : deg(atan2(tB[0] * tPu[2] - tB[2] * tPu[0], tB[1] - tPu[1] * dot(tB, tPu)))
   let tAlt = !tkoOn ? 0 : min(tT < 1200 ? 35000 * tT / 1200 : 35000, max(tD - tDd, 0) / 200 * 35000)
-  let gP = waitQ == "" || (waitG == null && !tkoOn) ? null : tkoOn ? {id: waitG != null ? waitG.id : "tko-" + lower(waitCall), call: waitCall, reg: waitG != null ? waitG.reg : "", type: waitG != null ? waitG.type : "", kt: tDd >= tD ? 0 : tT < 1200 ? 280 : 480, vs: 0, squawk: "", dest: wR[4], orig: waitAp, guess: false, ago: 0, toGo: max(tD - tDd, 0), la: deg(asin(clamp(tPu[1], -1, 1))), lo: deg(atan2(tPu[0], tPu[2])), altFt: tAlt, track: tTrk, mvh: tTrk, B: tB, O: tO, tko: true} : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
+  let gP = waitQ == "" || (waitG == null && !tkoOn) ? null : tkoOn ? {id: waitG != null ? waitG.id : "tko-" + lower(waitCall), call: waitCall, reg: waitG != null ? waitG.reg : "", type: waitG != null ? waitG.type : "", kt: tDd >= tD ? 0 : tT < 1200 ? 280 : cKt, vs: 0, squawk: "", dest: wR[4], orig: waitAp, guess: false, ago: 0, toGo: max(tD - tDd, 0), la: deg(asin(clamp(tPu[1], -1, 1))), lo: deg(atan2(tPu[0], tPu[2])), altFt: tAlt, track: tTrk, mvh: tTrk, B: tB, O: tO, tko: true} : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
   let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
@@ -2104,7 +2122,7 @@ face "sky.net" {
   // How much of the way is flown: the great circle from departure to destination against what is left.
   let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
   let cProg = landed ? 1 : selP != null && get(selP, "gnd", false) ? 0 : cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
-  let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP != null && get(selP, "tko", false) && tkoOn ? tko.at + (tD <= 172.8 ? tD / 0.144 : 1200 + (tD - 172.8) / 0.247) : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
+  let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP != null && get(selP, "tko", false) && tkoOn ? tko.at + (tD <= 172.8 ? tD / 0.144 : 1200 + (tD - 172.8) / cKm) : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
 
   component PlaneCard(p) {
     Column {
@@ -2144,7 +2162,7 @@ face "sky.net" {
         Row {
           gap: 8
           align: center
-          Text { text: "🛫 took off ${fmtTime(tko.at, "HH:mm")} · position estimated by the clock (no live data) · the real plane replaces it when seen"; style: small; font: mono; color: "#ffd400"; weight: 1; maxLines: 3 }
+          Text { text: "🛫 took off ${fmtTime(tko.at, "HH:mm")} · position estimated by the clock at ${cKt} kt${len(wK) == 3 ? (wK[2] == "flight" ? " (this flight, learned from ${wK[1]} sightings)" : " (this route, learned from ${wK[1]} sightings)") : ""} · the real plane replaces it when seen"; style: small; font: mono; color: "#ffd400"; weight: 1; maxLines: 4 }
           Text { text: "undo"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: tko = null }
         }
       }
