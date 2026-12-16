@@ -695,7 +695,15 @@ face "sky.net" {
     # quiet, so it is waited for where it was last seen.
     if [ ! -s "$tmp/one" ]; then
       gl=$(awk -F'|' -v now="$(date +%s)" -v a="$q" -v b="$qq" -v c="$icao" '{ r = toupper($4); gsub("-", "", r) } (toupper($2) == a || toupper($2) == b || (c != "" && toupper($2) == c) || toupper($4) == a || r == b || toupper($1) == b) && $9 >= now - 43200 { l = $0 } END { if (l != "") print l }' "$d/ground.txt" 2>/dev/null)
-      [ -n "$gl" ] || say "none|$q|||$tag|"
+      # Not seen at all (before departure, or out of the receivers' reach): its route says where it leaves from,
+      # and it is waited for there like a parked plane (no hex: nothing drawn, re-checked every minute).
+      if [ -z "$gl" ]; then
+        rr=""; for c in $cnames; do rr=$(rlook "$c"); [ -n "$rr" ] && break; done
+        [ -n "$rr" ] || say "none|$q|||$tag|"
+        IFS='|' read -r la lo at _ <<< "$rr"
+        rt=$d/routes2.tsv; touch "$rt"; { grep -v "^$c|" "$rt"; echo "$c|$rr"; } > "$rt.t" && mv "$rt.t" "$rt"
+        say "none|$q|$la|$lo|$tag|ground||$at|||0|$c|$(leg "$c" "$at")"
+      fi
       IFS='|' read -r h c t rg la lo trk at _ <<< "$gl"
       say "none|$q|$la|$lo|$tag|ground|$rg|$at|$t|$h|$trk|$c|$(leg "$c" "$at")"
     fi
@@ -754,26 +762,28 @@ face "sky.net" {
     q=$(printf %s "$1" | tr a-z A-Z | tr -cd "A-Z0-9-"); d=~/.cache/sky3d
     [ ${#q} -ge 2 ] || exit 0
     # An airline flight number (AC123) also matches its call sign (ACA123).
-    awk -F"|" -v q="$q" -v now="$(date +%s)" '
+    # Nearest to the user first (km from where the phone is, else the city set): what flies around you is likelier the one meant.
+    awk -F"|" -v q="$q" -v now="$(date +%s)" -v ula="${2:-0}" -v ulo="${3:-0}" '
+      function km(a, o,   x, y) { y = a - ula; x = (o - ulo + 540) % 360 - 180; x = x * cos((a + ula) * 0.00872665); return int(sqrt(x * x + y * y) * 111.2) }
       BEGIN { n = split("AC ACA WS WJA PD POE F8 FLE TS TSC WG SWG AA AAL DL DAL UA UAL WN SWA B6 JBU AS ASA NK NKS F9 FFT G4 AAY BA BAW VS VIR LH DLH AF AFR KL KLM IB IBE EI EIN LX SWR OS AUA SN BEL AZ ITY TP TAP SK SAS AY FIN LO LOT U2 EZY FR RYR W6 WZZ TK THY EK UAE QR QTR EY ETD ET ETH MS MSR SA SAA AI AIC QF QFA NZ ANZ VA VOZ NH ANA JL JAL KE KAL CX CPA SQ SIA CA CCA MU CES CZ CSN LA LAN JJ TAM G3 GLO AD AZU AM AMX AV AVA CM CMP Y4 VOI", m, " "); for (i = 1; i < n; i += 2) icao[m[i]] = m[i + 1]
         q2 = ""; if (match(q, /^[A-Z0-9][A-Z0-9][0-9]/) && (substr(q, 1, 2) in icao)) q2 = icao[substr(q, 1, 2)] substr(q, 3) }
       FILENAME == ARGV[1] { org[$1] = $4; dst[$1] = $7; next }
       { c = toupper($2); r = toupper($4); rr = r; gsub("-", "", rr); qq = q; gsub("-", "", qq); ia = (q2 != "" && index(c, q2) == 1) ? substr(q, 1, 2) substr(c, 4) : "" }
       # Planes a search found on the ground (ground.txt, the last 12 hours), unless seen flying since: marked with their airport.
       index(FILENAME, "ground.txt") {
-        if (!($1 in seen) && $9 >= now - 43200 && ((c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)))) { seen[$1] = 1; print 0 "\t" 0 "\t" $2 "|" $4 "|" $3 "|||" $1 "|" ($8 == "" ? "?" : $8) "|" ia }
+        if (!($1 in seen) && $9 >= now - 43200 && ((c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)))) { seen[$1] = 1; print km($5, $6) "\t" 0 "\t" $2 "|" $4 "|" $3 "|||" $1 "|" ($8 == "" ? "?" : $8) "|" ia }
         next
       }
       $1 in seen || $12 < now - 2700 { next }
       (c != "" && (index(c, q) == 1 || (q2 != "" && index(c, q2) == 1))) || (r != "" && (index(r, q) == 1 || index(rr, qq) == 1)) {
         seen[$1] = 1; o = $16; t = $15; if (t == "" && c in dst) { o = org[c]; t = dst[c] }
-        print (t == "" ? 1 : 0) "\t" length(c) "\t" $2 "|" $4 "|" $3 "|" o "|" t "|" $1 "||" ia
+        print km($5, $6) "\t" (t == "" ? 1 : 0) "\t" $2 "|" $4 "|" $3 "|" o "|" t "|" $1 "||" ia
       }' "$d/routes2.tsv" "$d/pool.txt" "$d"/world/c/*.txt "$d/ground.txt" 2>/dev/null | sort -n -s -k1,1 -k2,2 | cut -f3 | head -6
     echo end
   """
   state findT = ""
   state sugOn = false
-  source sugR = cmd(!searchOpen || !sugOn || len(trim(findT)) < 2 ? "true" : "bash -c ${sh(GATE + SUG)} sky3d ${sh(findT)}") timeout 5s
+  source sugR = cmd(!searchOpen || !sugOn || len(trim(findT)) < 2 ? "true" : "bash -c ${sh(GATE + SUG)} sky3d ${sh(findT)} ${sh(fixed(lat ?? 0, 2))} ${sh(fixed(lon ?? 0, 2))}") timeout 5s
   let sugL = sugOn && len(trim(findT)) >= 2 ? lines(sugR ?? "").filter(l => len(l) > 3).map(l => split(l, "|")) : []
   // Nothing saved matches what is typed: after a short pause it is looked up online, with the same lookup as a
   // search (which also saves the plane, so a tap on the row then finds it at once). Ends with what was typed.
@@ -1857,7 +1867,7 @@ face "sky.net" {
               }
             }
           } else if peekDone {
-            Text { text: peekF[5] == "off" ? "not in the saved planes · offline, so not looked up online" : peekF[5] == "ground" ? "${trim(findT)} (${peekF[6] ?? ""}) is on the ground" + ((peekF[7] ?? "") != "" ? " at ${peekF[7]}" : "") + " now · tap to follow it once it takes off" : "not in the saved planes, and not found online"; style: small; font: mono; color: yellow; onTap: { if peekF[5] == "ground" { findQ = upper(trim(findT)); findT = findQ; findN = findN + 1; findGo = false; sugOn = false } } }
+            Text { text: peekF[5] == "off" ? "not in the saved planes · offline, so not looked up online" : peekF[5] == "ground" && (peekF[9] ?? "") == "" ? "${trim(findT)} isn't flying yet" + ((peekF[7] ?? "") != "" ? " · leaves from ${peekF[7]}" + ((peekF[12] ?? "") != "" ? " to ${peekF[12]}" : "") : "") + " · tap to follow it once it takes off" : peekF[5] == "ground" ? "${trim(findT)} (${peekF[6] ?? ""}) is on the ground" + ((peekF[7] ?? "") != "" ? " at ${peekF[7]}" : "") + " now · tap to follow it once it takes off" : "not in the saved planes, and not found online"; style: small; font: mono; color: yellow; onTap: { if peekF[5] == "ground" { findQ = upper(trim(findT)); findT = findQ; findN = findN + 1; findGo = false; sugOn = false } } }
           }
           if findQ != "" && !sugOn {
             Row {
@@ -1865,7 +1875,7 @@ face "sky.net" {
               align: center
               if findBusy { Spinner { s: 14 } }
               Text {
-                text: findBusy ? "looking for ${findQ} in the saved planes… (online only if not there)" : findF[0] != "none" ? "found ${findF[3] ?? findQ}" + ((findF[5] ?? "") == "net" ? " online" : "") : (findF[5] ?? "") == "off" ? "${findQ} isn't in the saved planes, and you're offline" : (findF[5] ?? "") == "ground" ? "${findQ} (${findF[6] ?? ""}) is on the ground" + ((findF[7] ?? "") != "" ? " at ${findF[7]}" : "") + " now · following it once it takes off" : "${findQ} isn't flying now, or isn't sending its position"
+                text: findBusy ? "looking for ${findQ} in the saved planes… (online only if not there)" : findF[0] != "none" ? "found ${findF[3] ?? findQ}" + ((findF[5] ?? "") == "net" ? " online" : "") : (findF[5] ?? "") == "off" ? "${findQ} isn't in the saved planes, and you're offline" : (findF[5] ?? "") == "ground" && (findF[9] ?? "") == "" ? "${findQ} isn't flying yet" + ((findF[7] ?? "") != "" ? " · waiting at ${findF[7]}" + ((findF[12] ?? "") != "" ? " (to ${findF[12]})" : "") : "") + " · following it once it takes off" : (findF[5] ?? "") == "ground" ? "${findQ} (${findF[6] ?? ""}) is on the ground" + ((findF[7] ?? "") != "" ? " at ${findF[7]}" : "") + " now · following it once it takes off" : "${findQ} isn't flying now, or isn't sending its position"
                 style: small
                 font: mono
                 weight: 1
@@ -1981,7 +1991,7 @@ face "sky.net" {
           background: alpha(background, 0.85)
           radius: 2 * corners
           Text { text: "🛫"; style: small }
-          Text { text: lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
+          Text { text: lastLeg != null && waitG != null && lastLeg.id == waitG.id && waitAp == lastLeg.dest ? "${waitQ} landed at ${waitAp} (magenta, tap it) · followed again when it takes off" : waitG == null ? "${waitQ} isn't flying yet" + (waitAp != "" ? " · waiting at ${waitAp}" : "") + " · followed as soon as it takes off" : "${waitQ} is on the ground" + (waitAp != "" ? " at ${waitAp}" : "") + " (magenta, tap it) · followed as soon as it takes off"; style: small; font: mono; color: muted; weight: 1 }
           Text { text: "✕"; color: accent; padding: [6, 2]; onTap: waitQ = "" }
         }
       }
