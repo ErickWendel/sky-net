@@ -63,6 +63,10 @@ face "sky.net" {
   // The flight the user is on ({id, call, at}): ◎ location goes to it and follows it, at its estimated position, so it
   // works offline in the air, where the phone gets no location fix. Ends when it lands, or after 20 hours.
   state onboard = null persist
+  // An arrival time typed on the card ({id, at}): while the plane has no live position (5 min since a sighting, or
+  // flown from "taking off now"), where it is and when it lands follow it. ✎ next to "lands" on the card.
+  state etaFix = null persist
+  state etaEdit = false
   // Following, the map moved by hand: the view stays where it was put (the plane stays followed and its card open)
   // until "⌖ plane" brings it back. anchor: the followed plane's spot, where planes are loaded while following,
   // so moving far along its route loads nothing new.
@@ -594,8 +598,10 @@ face "sky.net" {
     // Saved planes stay on the map however old they are (local first): one without a destination is flown on
     // for 20 minutes at most and then kept where that leaves it, until the next download.
     .map(a => merge(a, {dt: clamp(tick - a.t0, -60, a.B == null ? 1200 : 43200)}))
-    .filter(a => a.B == null || a.D - a.kms * a.dt > 8)
-    .map(a => merge(a, {d: a.kms * a.dt}))
+    // An arrival time the user typed (etaFix, from the screen in the plane): the plane is put where it lands then,
+    // at cruise speed (460 kt), so offline in the air it is where the crew says it is.
+    .map(a => merge(a, {d: etaFix != null && etaFix.id == a.hex && a.B != null && a.dt > 300 ? clamp(a.D - 0.2366 * (etaFix.at - tick), 0, a.D) : a.kms * a.dt}))
+    .filter(a => a.B == null || a.D - a.d > 8 || (etaFix != null && etaFix.id == a.hex && a.dt > 300))
     .map(a => merge(a, {
       P: a.B == null ? null : range(3).map(i => (sin((1 - a.d / a.D) * a.om) * a.A[i] + sin(a.d / a.D * a.om) * a.B[i]) / a.so),
       h: a.trk0 + clamp(a.tr * a.dt, -180, 180)
@@ -863,7 +869,7 @@ face "sky.net" {
   let tOm = !tkoOn ? 0 : acos(clamp(dot(tO, tB), -1, 1))
   let tD = tOm * 6371
   let tT = !tkoOn ? 0 : max(clk - tko.at, 0)
-  let tDd = min(tT < 1200 ? 0.144 * tT : 172.8 + 0.2366 * (tT - 1200), tD)
+  let tDd = etaFix != null && tkoOn && etaFix.id == (waitG != null ? waitG.id : "tko-" + lower(waitCall)) ? clamp(tD - 0.2366 * (etaFix.at - clk), 0, tD) : min(tT < 1200 ? 0.144 * tT : 172.8 + 0.2366 * (tT - 1200), tD)
   let tF = tD > 1 ? tDd / tD : 0
   let tPu = !tkoOn ? null : tOm < 0.0001 ? tO : range(3).map(i => (sin((1 - tF) * tOm) * tO[i] + sin(tF * tOm) * tB[i]) / sin(tOm))
   let tTrk = !tkoOn || tF >= 1 ? 0 : deg(atan2(tB[0] * tPu[2] - tB[2] * tPu[0], tB[1] - tPu[1] * dot(tB, tPu)))
@@ -2089,7 +2095,7 @@ face "sky.net" {
   // How much of the way is flown: the great circle from departure to destination against what is left.
   let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
   let cProg = landed ? 1 : selP != null && get(selP, "gnd", false) ? 0 : cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
-  let cEta = selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
+  let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
 
   component PlaneCard(p) {
     Column {
@@ -2173,8 +2179,40 @@ face "sky.net" {
             Text { text: lower(cDname); style: small; font: mono; color: alpha(muted, 0.8); align: end; maxLines: 2 }
           }
         }
-        if cEta > 0 {
-          Text { text: "lands ≈ ${fmtTime(cEta, "HH:mm")} your time · in ${cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m" : "${max(round((cEta - clk) / 60), 1)} min"} ·${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2 }
+        if cEta > 0 || get(p, "B", null) != null {
+          Row {
+            gap: 8
+            align: center
+            Text { text: cEta <= 0 ? "when it lands: unknown at this speed" : (etaFix != null && cEta == etaFix.at ? "lands ${fmtTime(cEta, "HH:mm")} (set by you)" : "lands ≈ ${fmtTime(cEta, "HH:mm")} your time") + " · in ${cEta - clk >= 3600 ? "${floor((cEta - clk) / 3600)}h ${floor((cEta - clk) / 60) % 60}m" : "${max(round((cEta - clk) / 60), 1)} min"} · ${imp ? fmtNum(p.toGo / 1.609344) + " mi" : fmtNum(p.toGo) + " km"} to go · ${round(cProg * 100)}% of the way"; style: small; font: mono; color: "#ffd400"; maxLines: 2; weight: 1 }
+            // The screen in the plane knows better: its arrival time or time left, typed here, works offline.
+            Text { text: "✎"; font: mono; color: accent; padding: [8, 4]; onTap: etaEdit = !etaEdit }
+          }
+          if etaEdit {
+            Row {
+              gap: 8
+              align: center
+              Input {
+                placeholder: "21:40 (arrival) or 2h15 (left)"
+                font: mono
+                weight: 1
+                onSubmit: {
+                  let v = replace(replace(lower(trim(value)), " ", ""), "min", "m")
+                  let dur = startsWith(v, "+") || contains(v, "h") || contains(v, "m")
+                  let parts = split(replace(replace(replace(v, "+", ""), "h", ":"), "m", ""), ":")
+                  let hh = len(parts) > 1 ? num(parts[0], 0) : 0
+                  let mm = len(parts) > 1 ? num(parts[1], 0) : num(parts[0], 0)
+                  let nowM = num(fmtTime(clk, "H"), 0) * 60 + num(fmtTime(clk, "m"), 0)
+                  if hh * 60 + mm > 0 || (!dur && len(parts) > 1) {
+                    etaFix = {id: p.id, at: dur ? clk + (hh * 60 + mm) * 60 : clk - num(fmtTime(clk, "s"), 0) + (((hh * 60 + mm - nowM) % 1440 + 1440) % 1440) * 60}
+                  }
+                  etaEdit = false
+                }
+              }
+              if etaFix != null && etaFix.id == p.id {
+                Text { text: "clear"; style: small; font: mono; color: accent; padding: [6, 4]; onTap: { etaFix = null; etaEdit = false } }
+              }
+            }
+          }
         }
         if p.guess && p.dest != "" && fr != null {
           Text { text: "the route listed for this flight, but the plane is not heading there: flown to ${p.dest}, the likeliest airport ahead"; style: small; font: mono; color: yellow; maxLines: 2 }
