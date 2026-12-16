@@ -599,8 +599,8 @@ face "sky.net" {
     // for 20 minutes at most and then kept where that leaves it, until the next download.
     .map(a => merge(a, {dt: clamp(tick - a.t0, -60, a.B == null ? 1200 : 43200)}))
     // An arrival time the user typed (etaFix, from the screen in the plane): the plane is put where it lands then,
-    // at cruise speed (460 kt), so offline in the air it is where the crew says it is.
-    .map(a => merge(a, {d: etaFix != null && etaFix.id == a.hex && a.B != null && a.dt > 300 ? clamp(a.D - 0.2366 * (etaFix.at - tick), 0, a.D) : a.kms * a.dt}))
+    // at cruise speed (480 kt), so offline in the air it is where the crew says it is.
+    .map(a => merge(a, {d: etaFix != null && etaFix.id == a.hex && a.B != null && a.dt > 300 ? clamp(a.D - 0.247 * (etaFix.at - tick), 0, a.D) : a.kms * a.dt}))
     .filter(a => a.B == null || a.D - a.d > 8 || (etaFix != null && etaFix.id == a.hex && a.dt > 300))
     .map(a => merge(a, {
       P: a.B == null ? null : range(3).map(i => (sin((1 - a.d / a.D) * a.om) * a.A[i] + sin(a.d / a.D * a.om) * a.B[i]) / a.so),
@@ -862,7 +862,8 @@ face "sky.net" {
   // The searched plane waiting on the ground, as a plane that stands still (gnd), until it is found flying.
   // "Taking off now": the waiting plane's route from the saved routes (its airport's spot and the next one's,
   // olat olon dlat dlon dcode), then where it should be by the clock: climbing at about 280 kt for 20 minutes,
-  // then 460 kt at 35,000 ft, down over the last 200 km. A real sighting (the minute's re-check) replaces it.
+  // then 480 kt at 35,000 ft (DFW-GRU, 8,240 km, lands about 9h 25m after take-off), down over the last 200 km. A real
+  // sighting (the minute's re-check) replaces it.
   let WRT = """
     awk -F'|' -v c="$1" -v at="$2" '$1 == c { for (k = 2; k + 5 <= NF; k += 3) if (at == "" || $(k + 2) == at) { print $k, $(k + 1), $(k + 3), $(k + 4), $(k + 5); exit } }' ~/.cache/sky3d/routes2.tsv
   """
@@ -874,12 +875,12 @@ face "sky.net" {
   let tOm = !tkoOn ? 0 : acos(clamp(dot(tO, tB), -1, 1))
   let tD = tOm * 6371
   let tT = !tkoOn ? 0 : max(clk - tko.at, 0)
-  let tDd = etaFix != null && tkoOn && etaFix.id == (waitG != null ? waitG.id : "tko-" + lower(waitCall)) ? clamp(tD - 0.2366 * (etaFix.at - clk), 0, tD) : min(tT < 1200 ? 0.144 * tT : 172.8 + 0.2366 * (tT - 1200), tD)
+  let tDd = etaFix != null && tkoOn && etaFix.id == (waitG != null ? waitG.id : "tko-" + lower(waitCall)) ? clamp(tD - 0.247 * (etaFix.at - clk), 0, tD) : min(tT < 1200 ? 0.144 * tT : 172.8 + 0.247 * (tT - 1200), tD)
   let tF = tD > 1 ? tDd / tD : 0
   let tPu = !tkoOn ? null : tOm < 0.0001 ? tO : range(3).map(i => (sin((1 - tF) * tOm) * tO[i] + sin(tF * tOm) * tB[i]) / sin(tOm))
   let tTrk = !tkoOn || tF >= 1 ? 0 : deg(atan2(tB[0] * tPu[2] - tB[2] * tPu[0], tB[1] - tPu[1] * dot(tB, tPu)))
   let tAlt = !tkoOn ? 0 : min(tT < 1200 ? 35000 * tT / 1200 : 35000, max(tD - tDd, 0) / 200 * 35000)
-  let gP = waitQ == "" || (waitG == null && !tkoOn) ? null : tkoOn ? {id: waitG != null ? waitG.id : "tko-" + lower(waitCall), call: waitCall, reg: waitG != null ? waitG.reg : "", type: waitG != null ? waitG.type : "", kt: tDd >= tD ? 0 : tT < 1200 ? 280 : 460, vs: 0, squawk: "", dest: wR[4], orig: waitAp, guess: false, ago: 0, toGo: max(tD - tDd, 0), la: deg(asin(clamp(tPu[1], -1, 1))), lo: deg(atan2(tPu[0], tPu[2])), altFt: tAlt, track: tTrk, mvh: tTrk, B: tB, O: tO, tko: true} : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
+  let gP = waitQ == "" || (waitG == null && !tkoOn) ? null : tkoOn ? {id: waitG != null ? waitG.id : "tko-" + lower(waitCall), call: waitCall, reg: waitG != null ? waitG.reg : "", type: waitG != null ? waitG.type : "", kt: tDd >= tD ? 0 : tT < 1200 ? 280 : 480, vs: 0, squawk: "", dest: wR[4], orig: waitAp, guess: false, ago: 0, toGo: max(tD - tDd, 0), la: deg(asin(clamp(tPu[1], -1, 1))), lo: deg(atan2(tPu[0], tPu[2])), altFt: tAlt, track: tTrk, mvh: tTrk, B: tB, O: tO, tko: true} : {id: waitG.id, call: waitG.call, reg: waitG.reg, type: waitG.type, kt: 0, vs: 0, squawk: "", dest: get(waitG, "dest", ""), orig: waitAp, guess: false, ago: 0, toGo: 0, la: waitG.la, lo: waitG.lo, altFt: 0, track: waitG.trk, mvh: waitG.trk, gnd: true}
   let selP = sel == null ? null : planes.find(p => p.id == sel) ?? (gP != null && gP.id == sel ? gP : null)
   let followKey = follow && selP != null ? upper((selP.call ?? "") != "" ? selP.call : selP.id) : ""
   on followKey { if value != "" { followQ = value } }
@@ -2103,7 +2104,7 @@ face "sky.net" {
   // How much of the way is flown: the great circle from departure to destination against what is left.
   let cTot = selP == null || get(selP, "O", null) == null || get(selP, "B", null) == null ? 0 : acos(clamp(dot(selP.O, selP.B), -1, 1)) * 6371
   let cProg = landed ? 1 : selP != null && get(selP, "gnd", false) ? 0 : cTot > 1 ? clamp(1 - selP.toGo / cTot, 0, 1) : 0.5
-  let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
+  let cEta = selP != null && etaFix != null && etaFix.id == selP.id && (selP.ago > 300 || get(selP, "tko", false)) ? etaFix.at : selP != null && get(selP, "tko", false) && tkoOn ? tko.at + (tD <= 172.8 ? tD / 0.144 : 1200 + (tD - 172.8) / 0.247) : selP == null || selP.B == null || selP.kt < 80 || selP.toGo <= 0 ? 0 : clk + selP.toGo / (selP.kt * 1.852) * 3600
 
   component PlaneCard(p) {
     Column {
